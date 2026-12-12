@@ -15,7 +15,6 @@ import {
 } from "@codemirror/view";
 import { applyCompletion, signatureParams } from "./completion";
 import type { ProblemSummary } from "../src/problems";
-import { python } from "@codemirror/lang-python";
 import {
   autocompletion,
   type CompletionContext,
@@ -27,7 +26,13 @@ import type { Typography } from "../src/typography";
 import { start } from "./sync";
 import { isChinese } from "../src/i18n";
 import { largeDocument } from "../src/limits";
-import { theme, typography, colors, fontExtensions } from "./appearance";
+import {
+  theme,
+  typography,
+  colors,
+  fontExtensions,
+  pythonWithHighlighting,
+} from "./appearance";
 import {
   el,
   tr,
@@ -245,7 +250,7 @@ const view = new EditorView({
       ),
       renameLock.of([]),
       signatureField,
-      language.of(largeDocument(session.value) ? [] : python()),
+      language.of(largeDocument(session.value) ? [] : pythonWithHighlighting()),
       hover,
       EditorState.phrases.of(
         isChinese(orca.locale)
@@ -378,7 +383,7 @@ const view = new EditorView({
           if (nextLarge !== large) {
             large = nextLarge;
             view.dispatch({
-              effects: language.reconfigure(large ? [] : python()),
+              effects: language.reconfigure(large ? [] : pythonWithHighlighting()),
             });
             if (large) {
               showDiagnostics([]);

@@ -1,39 +1,117 @@
 import { Compartment } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
-import { tags } from "@lezer/highlight";
+import {
+  HighlightStyle,
+  LanguageSupport,
+  syntaxHighlighting,
+} from "@codemirror/language";
+import { python, pythonLanguage } from "@codemirror/lang-python";
+import { styleTags, tags } from "@lezer/highlight";
 import type { Typography } from "../src/typography";
 export const theme = new Compartment();
 export const typography = new Compartment();
 // Orca uses 0 for automatic line height; emitting 0px collapses all lines.
 export const cssLineHeight = (value: number) =>
   value > 0 ? value + "px" : "1.4";
-const highlight = HighlightStyle.define([
-  { tag: tags.keyword, color: "var(--orca-primary)", fontWeight: "600" },
-  { tag: [tags.string, tags.regexp], color: "var(--orca-foreground)" },
-  { tag: [tags.number, tags.bool, tags.null], color: "var(--orca-primary)" },
-  {
-    tag: tags.comment,
-    color: "var(--orca-muted-foreground)",
-    fontStyle: "italic",
+// Orca exposes UI colors to frames, not syntax colors. Use the VS Code
+// Dark Modern / Light Modern syntax palettes independently of the UI accent.
+const syntaxPalettes = {
+  dark: {
+    keyword: "#C586C0",
+    string: "#CE9178",
+    number: "#B5CEA8",
+    comment: "#6A9955",
+    function: "#DCDCAA",
+    type: "#4EC9B0",
+    variable: "#9CDCFE",
+    escape: "#D7BA7D",
+    self: "#569CD6",
+    invalid: "#F14C4C",
   },
-  {
-    tag: [tags.typeName, tags.className, tags.function(tags.variableName)],
-    color: "var(--orca-foreground)",
-    fontWeight: "600",
+  light: {
+    keyword: "#AF00DB",
+    string: "#A31515",
+    number: "#098658",
+    comment: "#008000",
+    function: "#795E26",
+    type: "#267F99",
+    variable: "#001080",
+    escape: "#EE0000",
+    self: "#0000FF",
+    invalid: "#CD3131",
   },
-  {
-    tag: [
-      tags.variableName,
-      tags.propertyName,
-      tags.operator,
-      tags.punctuation,
-      tags.meta,
-    ],
-    color: "var(--orca-foreground)",
-  },
-]);
+};
+
+// The Python parser tags only the decorator's @ and treats docstrings as
+// ordinary strings. Add contextual tags while retaining its language support.
+const styledPython = pythonLanguage.configure({
+  props: [
+    styleTags({
+      "Decorator/VariableName Decorator/PropertyName": tags.annotation,
+      "ExpressionStatement/String": tags.docString,
+      "TypeDef/VariableName TypeDef/MemberExpression/PropertyName": tags.typeName,
+      "⚠": tags.invalid,
+    }),
+  ],
+});
+export function pythonWithHighlighting() {
+  return new LanguageSupport(styledPython, python().support);
+}
+
 export function colors(dark: boolean) {
+  const palette = syntaxPalettes[dark ? "dark" : "light"];
+  const highlight = HighlightStyle.define([
+    {
+      tag: [
+        tags.keyword,
+        tags.controlKeyword,
+        tags.moduleKeyword,
+        tags.definitionKeyword,
+        tags.operatorKeyword,
+        tags.modifier,
+      ],
+      color: palette.keyword,
+    },
+    {
+      tag: [tags.string, tags.special(tags.string), tags.regexp],
+      color: palette.string,
+    },
+    { tag: tags.docString, color: palette.string, fontStyle: "italic" },
+    { tag: tags.escape, color: palette.escape },
+    { tag: [tags.number, tags.bool, tags.null], color: palette.number },
+    {
+      tag: [tags.comment, tags.lineComment, tags.blockComment, tags.docComment],
+      color: palette.comment,
+    },
+    {
+      tag: [tags.typeName, tags.className, tags.namespace],
+      color: palette.type,
+    },
+    {
+      tag: [
+        tags.variableName,
+        tags.definition(tags.variableName),
+        tags.local(tags.variableName),
+        tags.propertyName,
+      ],
+      color: palette.variable,
+    },
+    {
+      tag: [
+        tags.function(tags.variableName),
+        tags.function(tags.definition(tags.variableName)),
+        tags.function(tags.propertyName),
+      ],
+      color: palette.function,
+    },
+    {
+      tag: [tags.operator, tags.punctuation, tags.bracket],
+      color: "var(--orca-foreground)",
+    },
+    { tag: [tags.meta, tags.annotation], color: palette.function },
+    { tag: tags.self, color: palette.self },
+    { tag: tags.invalid, color: palette.invalid },
+  ]);
   return [
     EditorView.theme(
       {
@@ -90,7 +168,7 @@ export function colors(dark: boolean) {
           backgroundColor: "var(--orca-accent)",
           outline: "1px solid var(--orca-border)",
         },
-        ".cm-nonmatchingBracket": { color: "var(--orca-primary)" },
+        ".cm-nonmatchingBracket": { color: palette.invalid },
         ".cm-foldPlaceholder": {
           backgroundColor: "var(--orca-muted)",
           color: "var(--orca-muted-foreground)",
