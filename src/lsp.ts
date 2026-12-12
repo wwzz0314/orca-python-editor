@@ -68,7 +68,21 @@ export class LspClient {
         textDocument: {
           synchronization: { didSave: true },
           hover: { contentFormat: ["plaintext"] },
-          completion: { completionItem: { snippetSupport: false } },
+          completion: {
+            completionItem: {
+              snippetSupport: true,
+              resolveSupport: {
+                properties: ["additionalTextEdits", "documentation", "detail"],
+              },
+            },
+          },
+          signatureHelp: {
+            signatureInformation: {
+              documentationFormat: ["plaintext"],
+              parameterInformation: { labelOffsetSupport: true },
+            },
+            contextSupport: true,
+          },
           definition: { linkSupport: true },
           documentSymbol: { hierarchicalDocumentSymbolSupport: true },
           publishDiagnostics: { versionSupport: true },
@@ -198,6 +212,7 @@ export class LspClient {
     }
   }
   async sync(file: string, text: string) {
+    text = text.replace(/^\uFEFF/, "");
     await this.ready;
     if (this.stopped) throw new Error(t(this.locale, "pyrightStopped"));
     const id = uri(file),
@@ -217,6 +232,12 @@ export class LspClient {
     const id = uri(file);
     if (this.documents.delete(id) && !this.stopped)
       this.send("textDocument/didClose", { textDocument: { uri: id } });
+  }
+  filesChanged(files: string[]) {
+    if (!this.stopped)
+      this.send("workspace/didChangeWatchedFiles", {
+        changes: files.map((file) => ({ uri: uri(file), type: 2 })),
+      });
   }
   private fail(error: Error) {
     this.stopped = true;

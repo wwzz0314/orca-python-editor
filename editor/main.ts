@@ -1,6 +1,20 @@
 import { basicSetup } from "codemirror";
-import { EditorState, Compartment } from "@codemirror/state";
-import { EditorView, keymap, hoverTooltip } from "@codemirror/view";
+import {
+  EditorState,
+  Compartment,
+  StateEffect,
+  StateField,
+  Text,
+} from "@codemirror/state";
+import {
+  EditorView,
+  keymap,
+  hoverTooltip,
+  showTooltip,
+  type Tooltip,
+} from "@codemirror/view";
+import { applyCompletion, signatureParams } from "./completion";
+import type { ProblemSummary } from "../src/problems";
 import { python } from "@codemirror/lang-python";
 import {
   autocompletion,
@@ -75,8 +89,28 @@ let file = "",
 let syncTimer: ReturnType<typeof setTimeout>;
 let diagnosticRows: any[] = [];
 let large = false;
+let problemSummary: ProblemSummary = { items: [], total: 0, truncated: false };
+const renameLock = new Compartment();
+let lockToken = "";
+let lockTimer: ReturnType<typeof setTimeout>;
+let signatureTimer: ReturnType<typeof setTimeout>;
+let signatureActive = false;
+const signatureEffect = StateEffect.define<Tooltip | null>();
+const signatureField = StateField.define<Tooltip | null>({
+  create: () => null,
+  update(value, tr) {
+    if (tr.docChanged || tr.selection) value = null;
+    for (const effect of tr.effects)
+      if (effect.is(signatureEffect)) value = effect.value;
+    return value;
+  },
+  provide: (field) => showTooltip.from(field),
+});
 const language = new Compartment();
 const session = await start();
+let bom = session.value.startsWith("\uFEFF");
+const lineEndings = new Compartment();
+const bufferText = () => (bom ? "\uFEFF" : "") + view.state.sliceDoc();
 const isLarge = () =>
   large || view.state.doc.length > 1_000_000 || view.state.doc.lines > 5000;
 const at = (pos: number): Position => {
@@ -116,7 +150,7 @@ async function feature(method: string, params: Record<string, any> = {}) {
     action: "feature",
     method,
     params,
-    text: view.state.doc.toString(),
+    text: bufferText(),
   });
   if (reply.unsupported) throw new Error(reply.unsupported);
   version = reply.version;
@@ -158,11 +192,12 @@ async function complete(ctx: CompletionContext) {
     view.state.doc.sliceString(ctx.pos - 1, ctx.pos) !== "."
   )
     return null;
+  const completionRevision = revision;
   const result = await feature("completion", {
     position: at(ctx.pos),
     context: { triggerKind: 1 },
   }).catch(() => null);
-  if (ctx.aborted || !result) return null;
+  if (ctx.aborted || !result || completionRevision !== revision) return null;
   const items = Array.isArray(result) ? result : result.items || [];
   return {
     from: word?.from ?? ctx.pos,
@@ -176,21 +211,40 @@ async function complete(ctx: CompletionContext) {
           : i.kind === 6
             ? "variable"
             : "property",
-      apply: i.insertText || i.label,
+      apply: (v: EditorView, c: any, from: number, to: number) =>
+        run(async () => {
+          if (session.readOnly || lockToken || completionRevision !== revision)
+            return;
+          const rev = revision;
+          let item = i;
+          if (i.data !== undefined) {
+            const reply = await call({ action: "completionResolve", item: i });
+            item = { ...i, ...reply.result };
+          }
+          if (rev !== revision) return;
+          applyCompletion(v, c, item, from, to, orca.locale);
+        }),
       info:
         typeof i.documentation === "string"
           ? i.documentation
           : i.documentation?.value,
     })),
-    validFor: /\w*/,
+    validFor: () => false,
   };
 }
 const view = new EditorView({
   parent: el("editor"),
   state: EditorState.create({
-    doc: session.value,
+    doc: session.value.replace(/^\uFEFF/, ""),
     extensions: [
       basicSetup,
+      lineEndings.of(
+        EditorState.lineSeparator.of(
+          session.value.includes("\r\n") ? "\r\n" : "\n",
+        ),
+      ),
+      renameLock.of([]),
+      signatureField,
       language.of(largeDocument(session.value) ? [] : python()),
       hover,
       EditorState.phrases.of(
@@ -225,6 +279,21 @@ const view = new EditorView({
       EditorState.readOnly.of(session.readOnly),
       EditorView.editable.of(!session.readOnly),
       keymap.of([
+        {
+          key: "Mod-Shift-Space",
+          run: () => {
+            run(() => signatureHelp());
+            return true;
+          },
+        },
+        {
+          key: "Escape",
+          run: () => {
+            signatureActive = false;
+            view.dispatch({ effects: signatureEffect.of(null) });
+            return false;
+          },
+        },
         {
           key: "F12",
           run: () => {
@@ -277,12 +346,33 @@ const view = new EditorView({
         },
       }),
       EditorView.updateListener.of((update) => {
+        if (update.docChanged || update.selectionSet) {
+          clearTimeout(signatureTimer);
+          const head = update.state.selection.main.head;
+          const trigger = update.docChanged
+            ? update.state.doc.sliceString(Math.max(0, head - 1), head)
+            : "";
+          if (trigger === ")") signatureActive = false;
+          else if (
+            !isLarge() &&
+            (trigger === "(" || trigger === "," || signatureActive)
+          )
+            signatureTimer = setTimeout(
+              () =>
+                run(() =>
+                  signatureHelp(
+                    trigger === "(" || trigger === "," ? trigger : undefined,
+                  ),
+                ),
+              220,
+            );
+        }
         if (!update.docChanged) return;
         revision++;
         // Serialize a large document once after a burst of input, instead of on every key.
         clearTimeout(syncTimer);
         syncTimer = setTimeout(() => {
-          const text = view.state.doc.toString();
+          const text = bufferText();
           if (!replacing) session.change(text);
           const nextLarge = largeDocument(text);
           if (nextLarge !== large) {
@@ -306,18 +396,85 @@ const view = new EditorView({
   }),
 });
 large = largeDocument(session.value);
+async function signatureHelp(trigger?: string) {
+  if (!file || isLarge() || lockToken) return;
+  const rev = revision,
+    head = view.state.selection.main.head;
+  const result = await feature(
+    "signatureHelp",
+    signatureParams(at(head), trigger, signatureActive),
+  );
+  if (rev !== revision || head !== view.state.selection.main.head) return;
+  const signature = result?.signatures?.[result.activeSignature || 0];
+  signatureActive = !!signature;
+  view.dispatch({
+    effects: signatureEffect.of(
+      signature
+        ? {
+            pos: head,
+            above: true,
+            create() {
+              const dom = document.createElement("div");
+              dom.className = "py-hover";
+              dom.setAttribute("role", "status");
+              dom.setAttribute("aria-label", tr("signature"));
+              const parameter =
+                signature.parameters?.[
+                  signature.activeParameter ?? result.activeParameter ?? 0
+                ]?.label;
+              const span = Array.isArray(parameter)
+                ? parameter
+                : typeof parameter === "string"
+                  ? [
+                      signature.label.indexOf(parameter),
+                      signature.label.indexOf(parameter) + parameter.length,
+                    ]
+                  : null;
+              if (span && span[0] >= 0) {
+                const active = document.createElement("strong");
+                active.textContent = signature.label.slice(span[0], span[1]);
+                dom.append(
+                  signature.label.slice(0, span[0]),
+                  active,
+                  signature.label.slice(span[1]),
+                );
+              } else dom.textContent = signature.label;
+              const docs =
+                typeof signature.documentation === "string"
+                  ? signature.documentation
+                  : signature.documentation?.value;
+              if (docs) {
+                const p = document.createElement("p");
+                p.textContent = docs;
+                dom.append(p);
+              }
+              return { dom };
+            },
+          }
+        : null,
+    ),
+  });
+}
 view.contentDOM.setAttribute("aria-label", tr("editor"));
 session.onReplace((text) => {
   clearTimeout(syncTimer);
   replacing = true;
+  bom = text.startsWith("\uFEFF");
   view.dispatch({
-    changes: { from: 0, to: view.state.doc.length, insert: text },
+    changes: {
+      from: 0,
+      to: view.state.doc.length,
+      insert: Text.of(text.replace(/^\uFEFF/, "").split(/\r\n|\r|\n/)),
+    },
+    effects: lineEndings.reconfigure(
+      EditorState.lineSeparator.of(text.includes("\r\n") ? "\r\n" : "\n"),
+    ),
   });
   replacing = false;
 });
 orca.on("editor.flush", async () => {
   clearTimeout(syncTimer);
-  session.change(view.state.doc.toString());
+  session.change(bufferText());
   await session.flush();
 });
 orca.on("theme", (t) =>
@@ -372,6 +529,38 @@ orca.plugin.on("python.diagnostics", (d) => {
   )
     showDiagnostics(d.diagnostics);
 });
+orca.plugin.on("python.problems", (summary) => {
+  problemSummary = summary;
+  if (panelIs(tr("diagnostics"))) drawProblems();
+});
+orca.plugin.on("python.draftCheck", (check) => {
+  if (!file || !check.paths.some((p) => samePath(p, file))) return;
+  lockToken = check.token;
+  clearTimeout(syncTimer);
+  view.dispatch({
+    effects: renameLock.reconfigure([
+      EditorState.readOnly.of(true),
+      EditorView.editable.of(false),
+    ]),
+  });
+  clearTimeout(lockTimer);
+  lockTimer = setTimeout(() => unlockRename(check.token), 15000);
+  run(() =>
+    call({
+      action: "draftSnapshot",
+      token: check.token,
+      text: bufferText(),
+      readOnly: session.readOnly,
+    }),
+  );
+});
+function unlockRename(token: string) {
+  if (lockToken !== token) return;
+  clearTimeout(lockTimer);
+  lockToken = "";
+  view.dispatch({ effects: renameLock.reconfigure([]) });
+}
+orca.plugin.on("python.draftRelease", (d) => unlockRename(d.token));
 orca.plugin.on("python.status", (d) =>
   status(d.key ? tr(d.key) : d.message, true),
 );
@@ -474,43 +663,32 @@ async function outline() {
   );
 }
 function drawProblems() {
-  const box = list(tr("diagnostics"), diagnosticRows.length);
-  if (!diagnosticRows.length)
-    state(box, "empty", isLarge() ? tr("largeFile") : tr("noProblems"));
-  paged(box, diagnosticRows, (d) =>
+  const box = list(tr("diagnostics"), problemSummary.total);
+  if (!problemSummary.items.length) state(box, "empty", tr("noProblems"));
+  if (problemSummary.truncated) note(box, tr("problemsCapped"));
+  paged(box, problemSummary.items, (d) =>
     row(
       box,
-      d.message,
-      () => reveal(d.range.start),
-      String(d.range.start.line + 1),
+      d.relativePath + ":" + (d.range.start.line + 1) + " · " + d.message,
+      () => navigate({ uri: d.uri, range: d.range }),
+      d.source,
       "diagnostics",
     ),
   );
 }
 async function problems() {
-  if (isLarge()) {
-    drawProblems();
-    return;
-  }
   await loadPanel(
     tr("diagnostics"),
-    async () =>
-      call({ action: "diagnostics", text: view.state.doc.toString() }),
+    async () => {
+      if (!isLarge()) await call({ action: "diagnostics", text: bufferText() });
+      return call({ action: "problems" });
+    },
     (reply) => {
-      showDiagnostics(reply.diagnostics || []);
+      problemSummary = reply.summary;
       drawProblems();
     },
     problems,
   );
-}
-function edits(changes: any[]) {
-  return changes
-    .map((e) => ({
-      from: offset(e.range.start),
-      to: offset(e.range.end),
-      insert: e.newText,
-    }))
-    .sort((a, b) => a.from - b.from);
 }
 async function rename() {
   if (session.readOnly) throw new Error(tr("readOnly"));
@@ -522,47 +700,73 @@ async function rename() {
     if (rev !== revision) throw new Error(tr("changed"));
     await loadPanel(
       tr("renamePreview"),
-      () => feature("rename", { position: pos, newName: value }),
+      () =>
+        call({
+          action: "renamePreview",
+          position: pos,
+          newName: value,
+          text: bufferText(),
+        }),
       (result) => {
-        const groups: Record<string, any[]> = result?.changes || {};
-        for (const dc of result?.documentChanges || []) {
-          if (!dc.textDocument) throw new Error(tr("fileOperations"));
-          groups[dc.textDocument.uri] = dc.edits;
-        }
-        const own = Object.entries(groups).filter(([u]) =>
-          samePath(targetPath(u), file),
-        );
         const preview = list(tr("renamePreview"));
         note(
           preview,
           tr("editCount", {
-            edits: Object.values(groups).reduce((n, es) => n + es.length, 0),
-            files: Object.keys(groups).length,
+            edits: result.files.reduce((n: number, f: any) => n + f.edits, 0),
+            files: result.files.length,
           }),
         );
-        if (Object.keys(groups).length > own.length) {
-          note(preview, tr("crossRename"));
-          for (const [u, es] of Object.entries(groups))
-            if (es.length)
-              row(
-                preview,
-                targetPath(u),
-                () => navigate({ uri: u, range: es[0].range }),
-                String(es.length),
-              );
-        } else if (own.length)
+        if (!result.files.length) {
+          state(preview, "empty", tr("empty"));
+          return;
+        }
+        note(preview, tr("renameWarning"));
+        for (const f of result.files)
           row(
             preview,
-            tr("apply"),
-            () => {
-              if (rev !== revision) throw new Error(tr("changed"));
-              view.dispatch({ changes: edits(own.flatMap(([, es]) => es)) });
-              el("results").hidden = true;
-            },
-            "",
-            "rename",
+            f.path,
+            () => {},
+            tr("affectedLines", { lines: f.lines }),
           );
-        else state(preview, "empty", tr("empty"));
+        let busy = false;
+        row(
+          preview,
+          tr("applyDisk"),
+          async () => {
+            if (busy) return;
+            if (rev !== revision) throw new Error(tr("changed"));
+            busy = true;
+            preview
+              .querySelectorAll("button")
+              .forEach((b) => (b.disabled = true));
+            const progress = document.createElement("p");
+            progress.setAttribute("role", "status");
+            progress.textContent = tr("loading");
+            preview.append(progress);
+            try {
+              await call({
+                action: "renameApply",
+                token: result.token,
+                text: bufferText(),
+              });
+              status(tr("renameApplied"));
+              el("results").hidden = true;
+            } catch (e: any) {
+              progress.setAttribute("role", "alert");
+              progress.textContent = e.message || tr("failed");
+              busy = false;
+              preview
+                .querySelectorAll("button")
+                .forEach((b) => (b.disabled = false));
+            }
+          },
+          "",
+          "rename",
+        );
+        row(preview, tr("cancel"), async () => {
+          await call({ action: "renameCancel" });
+          el("results").hidden = true;
+        });
       },
       rename,
     );
@@ -571,10 +775,23 @@ async function rename() {
 }
 async function format() {
   if (session.readOnly) throw new Error(tr("readOnly"));
-  const result = await feature("formatting", {
-    options: { tabSize: 4, insertSpaces: true },
-  });
-  if (result?.length) view.dispatch({ changes: edits(result) });
+  if (isLarge()) throw new Error(tr("largeFile"));
+  if (!file) throw new Error(tr("notConnected"));
+  const rev = revision;
+  status(tr("loading"));
+  const result = await call({ action: "format", text: bufferText() });
+  if (rev !== revision) throw new Error(tr("changed"));
+  if (lockToken) return;
+  if (result.text !== bufferText())
+    view.dispatch({
+      changes: {
+        from: 0,
+        to: view.state.doc.length,
+        insert: result.text.replace(/^\uFEFF/, ""),
+      },
+      userEvent: "input.format",
+    });
+  status(tr("readyOnDemand"));
 }
 let connecting: Promise<void> | undefined;
 function connect(path?: string): Promise<void> {
@@ -583,7 +800,8 @@ function connect(path?: string): Promise<void> {
     status(tr("connecting"));
     const reply = await call({
       action: "bind",
-      text: view.state.doc.toString(),
+      text: bufferText(),
+      readOnly: session.readOnly,
       path: path || file || undefined,
     });
     if (reply.error) {
@@ -600,6 +818,7 @@ function connect(path?: string): Promise<void> {
     const name = file.replace(/\\/g, "/").split("/").pop();
     status(name + " · " + (isLarge() ? tr("largeFile") : tr("readyOnDemand")));
     showDiagnostics(reply.diagnostics || []);
+    problemSummary = (await call({ action: "problems" })).summary;
     await consumeReveal(reply.reveal);
     if (panelIs(tr("selectFile"))) el("results").hidden = true;
   })().finally(() => {
@@ -624,6 +843,8 @@ window.addEventListener(
   "pagehide",
   () => {
     clearTimeout(syncTimer);
+    clearTimeout(signatureTimer);
+    clearTimeout(lockTimer);
     void call({ action: "close" }).catch(() => {});
     session.dispose();
     view.destroy();

@@ -1,6 +1,6 @@
 # Python Editor for Orca
 
-A local Python editor with Pyright definitions, cross-file navigation, hover documentation, references, outline, completion, diagnostics and rename previews.
+A local Python editor with Pyright navigation, hover documentation, references, outline, completion with automatic imports and snippets, parameter hints, Problems and cross-file rename.
 
 ![Python Editor in dark mode](docs/screenshots/python-editor-dark.png)
 
@@ -20,6 +20,12 @@ orca plugin dev load . --json
 
 Review the access Orca prints and run its returned approval command if required. Open a `.py`, `.pyi` or `.pyw` file and choose **Python Editor**.
 
+### Optional Ruff formatter
+
+Install Ruff yourself with `pip install ruff` or `uv tool install ruff`. Discovery checks `RUFF_BIN`, then `PATH` (`ruff.exe` on Windows, `ruff` elsewhere). Restart Orca after changing its environment. Missing Ruff produces the installation instructions when you choose Format document.
+
+Formatting launches one `ruff format --stdin-filename <absolute-file> -` process with the current buffer on stdin. Ruff discovers the project's configuration using that filename; no temporary source file is written. The process stops after ten seconds and reports stderr on failure. The result replaces the draft in one undoable edit, retaining its line endings and BOM. No Ruff server stays running.
+
 ## Navigation and editing
 
 | Action | Shortcut |
@@ -29,7 +35,9 @@ Review the access Orca prints and run its returned approval command if required.
 | Find references | Shift+F12 |
 | Document outline | Ctrl+Shift+O / Cmd+Shift+O |
 | Completion | Ctrl+Space, or type an identifier or dot |
-| Rename preview | F2 |
+| Preview and apply rename to disk | F2 |
+| Parameter hints | Ctrl+Shift+Space, or type `(` / `,` |
+| Format document with Ruff | Ctrl+Alt+F |
 | Search | Ctrl+F / Cmd+F |
 | Save | Orca's normal Save command |
 
@@ -38,6 +46,10 @@ The toolbar provides icon buttons with tooltips. Less frequent actions, includin
 Cross-file definitions open the target in its local workspace, place the caret at the symbol and scroll it into view. Targets must belong to an imported local Orca workspace. If the host cannot identify the current file, choose from matching candidates or enter an absolute Python file path. Save a new file before connecting it.
 
 The editor follows Orca's theme, editor font, font size, line height, ligatures and word wrap. Changes apply live without resetting the document, selection or undo history. UI text defaults to English and follows Orca's Chinese locale.
+
+Rename previews list every affected file and line count. Apply writes all listed files to disk after checking paths, permissions, current disk contents and open Python Editor drafts. Save unsaved drafts first. The worker asks every affected Python Editor frame for its latest text and briefly disables editing during commit; a missing response refuses the operation. Files are staged beside the originals, then atomically replaced individually. A later failure rolls back earlier replacements; if external changes prevent rollback, the error lists retained backups. Preview expires after one minute. Transactions are bounded to 100 files and 8 MB of original text. Disk rename has no editor undo; use version control to revert.
+
+Problems summarizes Pyright diagnostics from analyzed files across active roots, ordered by severity and showing relative paths. It is available in the toolbar and the Python Editor side panel. Selecting a row opens the target and reveals its location. Inline diagnostics remain. Summary and inline events are coalesced, bounded below the host's payload limit and sent at most every 750 ms. Pyright analyzes open files, so Problems is not a full workspace scan.
 
 ## Memory on 8 GB machines
 
@@ -57,14 +69,15 @@ A small-project Windows probe measured about 125 MiB for one Pyright process tre
 
 The plugin declares `workspace:read` and `workspace:write`. It uses them to read workspace information and open target workspaces/files for navigation. It does not use them to rename workspaces, run terminals or download dependencies.
 
-This is a **trusted worker** plugin: its Node worker runs with your local user account's access. It reads Python source to identify a document when the host does not provide its path, and launches the locally installed Pyright process. Normal edits and saves use Orca's document session.
+This is a **trusted worker** plugin: its Node worker runs with your local user account's access. It reads Python source to identify a document when the host does not provide its path, launches locally installed Pyright/Ruff, and writes rename transactions directly through Node filesystem APIs. Host capabilities do not sandbox Node filesystem access; the rename implementation itself enforces the selected workspace boundary. Normal typing, completion and formatting use Orca's document session.
 
 ## Limitations
 
 - Local workspaces only; remote SSH/WSL language servers are not supported.
-- Pyright does not provide formatting. Use a separate Python formatter in Orca's Source view.
-- Cross-file rename is **preview only**. Single-file rename can be confirmed into the current Orca draft.
-- Completion does not yet apply automatic import edits, snippets or completion-item resolution.
+- Ruff is optional and must be installed locally. It is never downloaded by this plugin.
+- Orca exposes no global list of editor drafts. Unsaved **Python Editor** tabs are checked live; drafts in other editor types cannot be inspected. Save or close those tabs before Apply; this limitation is also shown in the preview.
+- Rename rejects symbolic links, hard links, read-only files, overlapping edits, outside-workspace paths and stale disk content. Multi-file replacement is rollback based, not a filesystem-wide atomic transaction. Crash recovery uses any retained `.python-rename-*.bak` files.
+- Snippets support numbered tab stops, placeholders and the first choice; advanced TextMate variable substitutions and transforms are not implemented.
 - Content matching scans at most 18,000 directory entries per root and skips environments, Git, dependencies and generated directories. Use an absolute path if discovery cannot find the file.
 - Shell-sensitive percent or exclamation marks in a Windows `.cmd` launcher path require another installation path or a native executable launcher.
 

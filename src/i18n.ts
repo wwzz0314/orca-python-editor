@@ -1,4 +1,55 @@
 const messages = {
+  noRuff: [
+    "Ruff was not found. Install it with pip install ruff or uv tool install ruff, then add it to PATH or set RUFF_BIN.",
+    "找不到 Ruff。请运行 pip install ruff 或 uv tool install ruff，并加入 PATH 或设置 RUFF_BIN。",
+  ],
+  ruffTimeout: [
+    "Ruff formatting timed out after 10 seconds.",
+    "Ruff 格式化超过 10 秒，已停止。",
+  ],
+  ruffFailed: ["Ruff formatting failed:", "Ruff 格式化失败："],
+  invalidEdits: [
+    "Invalid edit range or UTF-16 position.",
+    "编辑范围或 UTF-16 位置无效。",
+  ],
+  overlapEdits: ["Overlapping edits were rejected.", "已拒绝重叠编辑。"],
+  outsideRename: [
+    "Rename cannot write outside this workspace:",
+    "重命名不能写入当前工作区之外：",
+  ],
+  linkRename: [
+    "Rename does not support symbolic links or hard links:",
+    "重命名不支持符号链接或硬链接：",
+  ],
+  dirtyRename: [
+    "Save or close the unsaved Python Editor draft before applying rename:",
+    "应用重命名前请保存或关闭未保存的 Python 编辑器草稿：",
+  ],
+  renameLimit: [
+    "Operation exceeds the file or memory safety limit.",
+    "操作超过文件数量或内存安全上限。",
+  ],
+  rollbackFailed: [
+    "Some files could not be restored. Original content is retained in these backup files:",
+    "部分文件无法恢复，原始内容已保留在以下备份文件中：",
+  ],
+  draftUnavailable: [
+    "An open Python Editor did not confirm its current draft. Focus or close that tab and retry.",
+    "打开的 Python 编辑器未确认当前草稿。请聚焦或关闭该标签页后重试。",
+  ],
+  applyDisk: ["Apply rename to disk", "应用重命名并写入磁盘"],
+  cancel: ["Cancel", "取消"],
+  renameApplied: ["Rename saved to disk.", "重命名已保存到磁盘。"],
+  renameWarning: [
+    "This writes every listed file to disk. Save or close drafts in other editor types first: Orca cannot report their dirty state. Disk changes have no editor undo.",
+    "此操作将所有列出的文件写入磁盘。请先保存或关闭其他类型编辑器中的草稿，Orca 无法查询其未保存状态。磁盘修改不能通过编辑器撤销。",
+  ],
+  affectedLines: ["{lines} lines", "{lines} 行"],
+  problemsCapped: [
+    "Showing a bounded Problems summary; more diagnostics may exist.",
+    "问题汇总已达显示上限，可能还有更多诊断。",
+  ],
+  signature: ["Parameter hints", "参数提示"],
   connecting: ["Connecting to Pyright…", "正在连接 Pyright…"],
   connected: ["Pyright ready", "Pyright 已就绪"],
   readyOnDemand: ["Ready · Pyright on demand", "已就绪 · 按需启动 Pyright"],
@@ -19,7 +70,7 @@ const messages = {
   close: ["Close", "关闭"],
   loading: ["Loading…", "正在加载…"],
   empty: ["No results found", "没有找到结果"],
-  noProblems: ["No problems in this file", "此文件没有问题"],
+  noProblems: ["No problems in analyzed files", "已分析文件没有问题"],
   failed: ["Something went wrong", "操作失败"],
   retry: ["Try again", "重试"],
   selectFile: ["Connect Python file", "连接 Python 文件"],
@@ -108,8 +159,8 @@ const messages = {
     "Pyright 在本机运行。连接前请在本机安装 pyright-langserver，插件不会在运行时下载依赖。",
   ],
   panelLimits: [
-    "Local workspaces only. Cross-file rename is preview only. Formatting needs a separate formatter.",
-    "仅支持本机工作区。跨文件重命名仅供预览；格式化需使用独立工具。",
+    "Local workspaces only. Rename can write to disk after preview; Ruff is optional for formatting.",
+    "仅支持本机工作区。重命名可在预览后写入磁盘；格式化可选安装 Ruff。",
   ],
 } as const;
 export type MessageKey = keyof typeof messages;

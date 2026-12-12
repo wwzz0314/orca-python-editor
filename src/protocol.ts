@@ -8,6 +8,9 @@ declare module "orca" {
     "python.request": { input: Request; output: Reply };
   }
   interface PluginPanelEvents {
+    "python.problems": import("./problems").ProblemSummary;
+    "python.draftCheck": { token: string; paths: string[] };
+    "python.draftRelease": { token: string };
     "python.diagnostics": {
       path: string;
       diagnostics: any[];
