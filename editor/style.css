@@ -220,23 +220,58 @@ main {
   max-width: min(600px, 90vw);
   border-radius: 5px;
 }
+.cm-tooltip-hover {
+  box-shadow: none;
+}
 .py-hover {
   padding: 10px 12px;
-  white-space: pre-wrap;
+  max-width: min(600px, 90vw);
   max-height: 350px;
   overflow: auto;
   font: inherit;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--orca-popover-foreground);
+  background: var(--orca-popover);
+  border-radius: 6px;
+  box-shadow: none;
+}
+.py-hover-markdown {
+  white-space: normal;
+}
+.py-hover-markdown > :first-child {
+  margin-top: 0;
+}
+.py-hover-markdown > :last-child {
+  margin-bottom: 0;
+}
+.py-hover-markdown p,
+.py-hover-markdown ul {
+  margin: 8px 0;
+}
+.py-hover-markdown ul {
+  padding-left: 20px;
+}
+.py-hover .py-hover-plaintext {
+  white-space: pre-wrap;
+}
+.py-hover hr {
+  margin: 10px 0;
+  border: 0;
+  border-top: 1px solid var(--orca-border);
 }
 .cm-tooltip-autocomplete {
   font: inherit;
 }
 .py-hover pre {
-  margin: 6px 0;
-  padding: 7px;
+  margin: 8px 0;
+  padding: 8px 10px;
   border: 1px solid var(--orca-border);
-  border-radius: 4px;
+  border-radius: 6px;
   background: color-mix(in srgb, var(--orca-muted) 65%, transparent);
   white-space: pre;
+  overflow-wrap: normal;
   overflow-x: auto;
   font: 12.5px/1.5 monospace;
 }
@@ -244,7 +279,7 @@ main {
   font-family: monospace;
   font-size: 12.5px;
 }
-.py-hover div > code {
+.py-hover :not(pre) > code {
   padding: 1px 3px;
   border-radius: 3px;
   background: color-mix(in srgb, var(--orca-muted) 50%, transparent);

@@ -1,5 +1,94 @@
 import { assert, test } from "orca/testing";
-import { hoverBlocks, identifierRange, jumpableCacheKey } from "./hover-model";
+import {
+  hoverBlocks,
+  hoverContentBlocks,
+  hoverInline,
+  identifierRange,
+  jumpableCacheKey,
+} from "./hover-model";
+
+test("Pyright MarkupContent retains fences, the docstring paragraph and separator", () => {
+  const response = {
+    contents: {
+      kind: "markdown",
+      value:
+        "```python\nclass Character(\n    name: str\n)\n```\n---\nA minimal game character.",
+    },
+  };
+  assert.deepEqual(hoverContentBlocks(response.contents), [
+    {
+      kind: "code",
+      language: "python",
+      text: "class Character(\n    name: str\n)",
+    },
+    { kind: "rule" },
+    { kind: "text", text: "A minimal game character." },
+  ]);
+});
+
+test("plaintext hover never interprets Markdown or HTML and unknown kinds stay literal", () => {
+  const value =
+    "```python\nclass Character:\n```\n**literal** <img src=x onerror=alert(1)>";
+  assert.deepEqual(hoverContentBlocks({ kind: "plaintext", value }), [
+    { kind: "plaintext", text: value },
+  ]);
+  assert.deepEqual(hoverContentBlocks({ kind: "future", value }), [
+    { kind: "plaintext", text: value },
+  ]);
+  assert.deepEqual(hoverContentBlocks(null), []);
+  assert.deepEqual(hoverContentBlocks({ kind: "markdown", value: 42 }), []);
+  assert.deepEqual(hoverContentBlocks({ kind: "markdown", value: "" }), []);
+});
+
+test("legacy MarkedString arrays retain language boundaries and literal code", () => {
+  assert.deepEqual(
+    hoverContentBlocks([
+      "A **character**",
+      { language: "Py", value: "class Character: ..." },
+      { language: "sql", value: "SELECT '<img>'" },
+    ]),
+    [
+      { kind: "text", text: "A **character**" },
+      { kind: "code", language: "py", text: "class Character: ..." },
+      { kind: "code", language: "sql", text: "SELECT '<img>'" },
+    ],
+  );
+});
+
+test("hover Markdown groups paragraphs and unordered lists and keeps unsupported markup", () => {
+  assert.deepEqual(
+    hoverBlocks(
+      "First paragraph.\nStill here.\n\n- **Name**\n* `value`\n+ _description_\n\n[link](javascript:alert) <script>bad()</script>",
+    ),
+    [
+      { kind: "text", text: "First paragraph.\nStill here." },
+      { kind: "list", items: ["**Name**", "`value`", "_description_"] },
+      { kind: "text", text: "[link](javascript:alert) <script>bad()</script>" },
+    ],
+  );
+});
+
+test("inline Markdown supports emphasis and opaque code without interpreting HTML", () => {
+  assert.deepEqual(
+    hoverInline("**bold** *italic* __strong__ _em_ `**literal**` snake_case"),
+    [
+      { kind: "strong", children: [{ kind: "text", text: "bold" }] },
+      { kind: "text", text: " " },
+      { kind: "em", children: [{ kind: "text", text: "italic" }] },
+      { kind: "text", text: " " },
+      { kind: "strong", children: [{ kind: "text", text: "strong" }] },
+      { kind: "text", text: " " },
+      { kind: "em", children: [{ kind: "text", text: "em" }] },
+      { kind: "text", text: " " },
+      { kind: "code", text: "**literal**" },
+      { kind: "text", text: " snake_case" },
+    ],
+  );
+  assert.deepEqual(
+    hoverInline("<img src=x> [link](javascript:alert) **unclosed"),
+    [{ kind: "text", text: "<img src=x> [link](javascript:alert) **unclosed" }],
+  );
+});
 
 test("hover fences retain Python aliases, indentation and unknown languages", () => {
   assert.deepEqual(

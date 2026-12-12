@@ -15,6 +15,7 @@ import {
 } from "@codemirror/view";
 import { applyCompletion, signatureParams } from "./completion";
 import { renderHover } from "./hover";
+import { hoverContentBlocks } from "./hover-model";
 import { jumpable } from "./jumpable";
 import { lspDecorations, refreshDecorations } from "./decorations";
 import { defaults, normalizeSettings, type Settings } from "../src/settings";
@@ -192,18 +193,13 @@ const hover = hoverTooltip(async (_v, pos) => {
     return null;
   });
   if (!result || rev !== revision) return null;
-  const contents = Array.isArray(result.contents)
-    ? result.contents
-    : [result.contents];
-  const text = contents
-    .map((c: any) => (typeof c === "string" ? c : c?.value || ""))
-    .join("\n\n");
-  if (!text) return null;
+  const contents = result.contents;
+  if (!hoverContentBlocks(contents).length) return null;
   return {
     pos: result.range ? offset(result.range.start) : word?.from || pos,
     end: result.range ? offset(result.range.end) : word?.to,
     create(hoverView) {
-      return { dom: renderHover(hoverView, text) };
+      return { dom: renderHover(hoverView, contents) };
     },
   };
 });

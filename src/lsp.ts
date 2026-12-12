@@ -122,7 +122,7 @@ export class LspClient {
             disabledSupport: true,
           },
           synchronization: { didSave: true },
-          hover: { contentFormat: ["plaintext"] },
+          hover: { contentFormat: ["markdown", "plaintext"] },
           completion: {
             completionItem: {
               snippetSupport: true,

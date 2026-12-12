@@ -1,27 +1,63 @@
 import { pythonLanguage } from "@codemirror/lang-python";
 import { highlightingFor } from "@codemirror/language";
-import { highlightTree } from "@lezer/highlight";
+import { highlightTree, styleTags, tags } from "@lezer/highlight";
 import type { EditorView } from "@codemirror/view";
 
-import { hoverBlocks } from "./hover-model";
+import { hoverContentBlocks, hoverInline } from "./hover-model";
 
-export function renderHover(view: EditorView, markdown: string): HTMLElement {
-  const dom = document.createElement("div");
-  dom.className = "py-hover";
-  for (const block of hoverBlocks(markdown)) {
-    if (block.kind === "text") {
-      const prose = document.createElement("div");
-      let end = 0;
-      for (const match of block.text.matchAll(/`([^`\n]+)`/g)) {
-        prose.append(
-          document.createTextNode(block.text.slice(end, match.index)),
-        );
-        const inline = document.createElement("code");
-        inline.textContent = match[1];
-        prose.append(inline);
-        end = match.index! + match[0].length;
+// Match the editor's type-name tags so class names use the active type color.
+const hoverPython = pythonLanguage.configure({
+  props: [
+    styleTags({
+      "TypeDef/VariableName TypeDef/MemberExpression/PropertyName":
+        tags.typeName,
+    }),
+  ],
+});
+
+function appendInline(parent: HTMLElement, text: string) {
+  const append = (
+    target: HTMLElement,
+    nodes: ReturnType<typeof hoverInline>,
+  ) => {
+    for (const node of nodes) {
+      if (node.kind === "text")
+        target.append(document.createTextNode(node.text));
+      else {
+        const child = document.createElement(node.kind);
+        if ("children" in node) append(child, node.children);
+        else child.textContent = node.text;
+        target.append(child);
       }
-      prose.append(document.createTextNode(block.text.slice(end)));
+    }
+  };
+  append(parent, hoverInline(text));
+}
+
+export function renderHover(view: EditorView, contents: unknown): HTMLElement {
+  const dom = document.createElement("div");
+  dom.className = "py-hover py-hover-markdown";
+  for (const block of hoverContentBlocks(contents)) {
+    if (block.kind === "rule") {
+      dom.append(document.createElement("hr"));
+      continue;
+    }
+    if (block.kind === "list") {
+      const list = document.createElement("ul");
+      for (const text of block.items) {
+        const item = document.createElement("li");
+        appendInline(item, text);
+        list.append(item);
+      }
+      dom.append(list);
+      continue;
+    }
+    if (block.kind === "text" || block.kind === "plaintext") {
+      const prose = document.createElement(block.kind === "text" ? "p" : "div");
+      if (block.kind === "plaintext") {
+        prose.className = "py-hover-plaintext";
+        prose.textContent = block.text;
+      } else appendInline(prose, block.text);
       dom.append(prose);
       continue;
     }
@@ -37,10 +73,10 @@ export function renderHover(view: EditorView, markdown: string): HTMLElement {
     // highlightingFor resolves tags to the classes of the active theme.
     const highlighter = {
       style: (tags: Parameters<typeof highlightingFor>[1]) =>
-        highlightingFor(view.state, tags, pythonLanguage.parser.topNode),
+        highlightingFor(view.state, tags, hoverPython.parser.topNode),
     };
     highlightTree(
-      pythonLanguage.parser.parse(block.text),
+      hoverPython.parser.parse(block.text),
       highlighter,
       (from, to, classes) => {
         code.append(document.createTextNode(block.text.slice(end, from)));
