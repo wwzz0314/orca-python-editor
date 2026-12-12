@@ -14,6 +14,8 @@ import {
   type Tooltip,
 } from "@codemirror/view";
 import { applyCompletion, signatureParams } from "./completion";
+import { renderHover } from "./hover";
+import { jumpable } from "./jumpable";
 import type { ProblemSummary } from "../src/problems";
 import {
   autocompletion,
@@ -180,11 +182,8 @@ const hover = hoverTooltip(async (_v, pos) => {
   return {
     pos: result.range ? offset(result.range.start) : word?.from || pos,
     end: result.range ? offset(result.range.end) : word?.to,
-    create() {
-      const dom = document.createElement("div");
-      dom.className = "py-hover";
-      dom.textContent = text;
-      return { dom };
+    create(hoverView) {
+      return { dom: renderHover(hoverView, text) };
     },
   };
 });
@@ -252,6 +251,14 @@ const view = new EditorView({
       signatureField,
       language.of(largeDocument(session.value) ? [] : pythonWithHighlighting()),
       hover,
+      jumpable({
+        enabled: () => !!file && !isLarge(),
+        definition: async (pos) => {
+          if (largeDocument(bufferText())) return false;
+          const result = await feature("definition", { position: at(pos) });
+          return locations(result).length > 0;
+        },
+      }),
       EditorState.phrases.of(
         isChinese(orca.locale)
           ? {

@@ -230,6 +230,31 @@ main {
 .cm-tooltip-autocomplete {
   font: inherit;
 }
+.py-hover pre {
+  margin: 6px 0;
+  padding: 7px;
+  border: 1px solid var(--orca-border);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--orca-muted) 65%, transparent);
+  white-space: pre;
+  overflow-x: auto;
+  font: 12.5px/1.5 monospace;
+}
+.py-hover code {
+  font-family: monospace;
+  font-size: 12.5px;
+}
+.py-hover div > code {
+  padding: 1px 3px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--orca-muted) 50%, transparent);
+}
+.cm-jumpable {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+  text-decoration-color: var(--orca-primary, var(--orca-ring));
+}
 .cm-search {
   font: 12px system-ui;
 }
