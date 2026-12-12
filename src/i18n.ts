@@ -1,4 +1,61 @@
 const messages = {
+  settings: ["Settings", "设置"],
+  languageService: ["Language services", "语言服务"],
+  pyrightPath: ["Language server path override", "语言服务器路径覆盖"],
+  languageServer: ["Language server", "语言服务器"],
+  notDetected: ["Not detected", "未检测到"],
+  ruffPath: ["Ruff path", "Ruff 路径"],
+  autoDetect: ["Leave blank to auto-detect", "留空自动探测"],
+  featureSwitches: ["Features", "功能开关"],
+  semanticHighlighting: ["Semantic highlighting", "语义高亮"],
+  inlayHints: ["Inlay hints", "Inlay hints"],
+  diagnosticSwitch: ["Diagnostics", "诊断"],
+  completionSwitch: ["Completion", "补全"],
+  memory: ["Memory", "内存"],
+  maxRoots: ["Maximum roots (1–3)", "最大 roots（1–3）"],
+  idleMinutes: ["Idle exit minutes (1–60)", "空闲退出分钟（1–60）"],
+  saveSettings: ["Save", "保存"],
+  resetSettings: ["Restore defaults", "恢复默认"],
+  settingsSaved: [
+    "Settings saved and applied to connected editors.",
+    "设置已保存，并已应用到已连接的编辑器。",
+  ],
+  settingsNumber: [
+    "Enter an integer within the indicated range.",
+    "请输入所示范围内的整数。",
+  ],
+  settingsPath: [
+    "Leave blank or enter an existing executable file path.",
+    "请留空或输入存在的可执行文件路径。",
+  ],
+  serviceSupport: [
+    "Semantic highlighting and inlay hints require basedpyright. Open a Python file to check server capabilities; unsupported features stay disabled.",
+    "语义高亮与 Inlay hints 需要 basedpyright。打开 Python 文件后检查服务端能力；不支持的功能保持禁用。",
+  ],
+  noSemantic: [
+    "This language server does not provide semantic tokens.",
+    "此语言服务未提供语义高亮。",
+  ],
+  noInlay: [
+    "This language server does not provide inlay hints.",
+    "此语言服务未提供 Inlay hints。",
+  ],
+  codeActions: ["Code actions", "代码操作"],
+  noActions: ["No available actions", "无可用操作"],
+  actionChanged: [
+    "The document or action changed. Request code actions again.",
+    "文档或操作已更改，请重新请求代码操作。",
+  ],
+  applyAction: ["Apply action to disk", "应用操作并写入磁盘"],
+  actionApplied: ["Code action saved to disk.", "代码操作已保存到磁盘。"],
+  unsupportedCommand: [
+    "The language server cannot execute this command: ",
+    "语言服务无法执行此命令：",
+  ],
+  editAppliedCommandFailed: [
+    "The edit was saved, but the following command failed: ",
+    "编辑已保存，但后续命令失败：",
+  ],
   noRuff: [
     "Ruff was not found. Install it with pip install ruff or uv tool install ruff, then add it to PATH or set RUFF_BIN.",
     "找不到 Ruff。请运行 pip install ruff 或 uv tool install ruff，并加入 PATH 或设置 RUFF_BIN。",
@@ -50,9 +107,12 @@ const messages = {
     "问题汇总已达显示上限，可能还有更多诊断。",
   ],
   signature: ["Parameter hints", "参数提示"],
-  connecting: ["Connecting to Pyright…", "正在连接 Pyright…"],
-  connected: ["Pyright ready", "Pyright 已就绪"],
-  readyOnDemand: ["Ready · Pyright on demand", "已就绪 · 按需启动 Pyright"],
+  connecting: ["Connecting to language server…", "正在连接语言服务器…"],
+  connected: ["Language server ready", "语言服务器已就绪"],
+  readyOnDemand: [
+    "Ready · language server on demand",
+    "已就绪 · 按需启动语言服务器",
+  ],
   largeFile: [
     "Large file: definition navigation only; diagnostics and completion are paused.",
     "大文件：仅保留定义跳转，已暂停诊断和补全。",
@@ -155,8 +215,8 @@ const messages = {
     "Ctrl+单击 / F12：定义 · Shift+F12：引用 · F2：重命名 · Ctrl+Space：补全 · Ctrl+Shift+O：大纲",
   ],
   panelLocal: [
-    "Pyright runs on your machine. Install pyright-langserver locally before connecting. No runtime downloads.",
-    "Pyright 在本机运行。连接前请在本机安装 pyright-langserver，插件不会在运行时下载依赖。",
+    "Language services run locally. basedpyright enables semantic colors and inlay hints; Pyright supports the core features. No runtime downloads.",
+    "语言服务在本机运行。basedpyright 支持语义高亮与 Inlay hints；Pyright 支持基础功能。插件不会在运行时下载依赖。",
   ],
   panelLimits: [
     "Local workspaces only. Rename can write to disk after preview; Ruff is optional for formatting.",

@@ -24,16 +24,20 @@ export function findPyright(
       }
     });
   const unquote = (value: string) => value.replace(/^"(.*)"$/, "$1");
-  const candidates = env.PYRIGHT_LANGSERVER
-    ? [unquote(env.PYRIGHT_LANGSERVER)]
-    : [];
   const searchPath = env.PATH ?? env.Path ?? "";
-  for (const raw of searchPath.split(platform === "win32" ? ";" : ":")) {
-    if (!raw) continue;
-    for (const name of platform === "win32"
-      ? ["pyright-langserver.cmd", "pyright-langserver.exe"]
-      : ["pyright-langserver"])
-      candidates.push(paths.join(unquote(raw), name));
+  const candidates: string[] = [];
+  for (const [variable, name] of [
+    ["BASEDPYRIGHT_LANGSERVER", "basedpyright-langserver"],
+    ["PYRIGHT_LANGSERVER", "pyright-langserver"],
+  ] as const) {
+    if (env[variable]) candidates.push(unquote(env[variable]!));
+    for (const raw of searchPath.split(platform === "win32" ? ";" : ":")) {
+      if (!raw) continue;
+      for (const file of platform === "win32"
+        ? [name + ".exe", name + ".cmd", name]
+        : [name])
+        candidates.push(paths.join(unquote(raw), file));
+    }
   }
   const found = candidates.find(isFile);
   if (!found) throw new Error(t(options.locale, "noPyright"));

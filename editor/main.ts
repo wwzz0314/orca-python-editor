@@ -16,9 +16,12 @@ import {
 import { applyCompletion, signatureParams } from "./completion";
 import { renderHover } from "./hover";
 import { jumpable } from "./jumpable";
+import { lspDecorations, refreshDecorations } from "./decorations";
+import { defaults, normalizeSettings, type Settings } from "../src/settings";
 import type { ProblemSummary } from "../src/problems";
 import {
   autocompletion,
+  closeCompletion,
   type CompletionContext,
 } from "@codemirror/autocomplete";
 import { setDiagnostics } from "@codemirror/lint";
@@ -60,7 +63,7 @@ const samePath = (a: string, b: string) => {
   };
   return normalize(a) === normalize(b);
 };
-const call = (input: Request) => {
+const call = (input: Request, signal?: AbortSignal) => {
   const memory = (
     performance as Performance & {
       memory?: {
@@ -85,7 +88,7 @@ const call = (input: Request) => {
           : undefined,
       }),
     ),
-    { timeoutMs: 120000 },
+    { timeoutMs: 120000, signal },
   );
 };
 let file = "",
@@ -96,6 +99,8 @@ let file = "",
 let syncTimer: ReturnType<typeof setTimeout>;
 let diagnosticRows: any[] = [];
 let large = false;
+let settings: Settings = { ...defaults };
+let refreshLspLayers: () => Promise<void> = async () => {};
 let problemSummary: ProblemSummary = { items: [], total: 0, truncated: false };
 const renameLock = new Compartment();
 let lockToken = "";
@@ -109,6 +114,21 @@ const signatureField = StateField.define<Tooltip | null>({
     if (tr.docChanged || tr.selection) value = null;
     for (const effect of tr.effects)
       if (effect.is(signatureEffect)) value = effect.value;
+    return value;
+  },
+  provide: (field) => showTooltip.from(field),
+});
+const actionEffect = StateEffect.define<Tooltip | null>();
+const actionField = StateField.define<Tooltip | null>({
+  create: () => null,
+  update(value, tr) {
+    if (
+      tr.docChanged ||
+      tr.selection ||
+      tr.effects.some((e) => e.is(refreshDecorations))
+    )
+      value = null;
+    for (const e of tr.effects) if (e.is(actionEffect)) value = e.value;
     return value;
   },
   provide: (field) => showTooltip.from(field),
@@ -188,7 +208,7 @@ const hover = hoverTooltip(async (_v, pos) => {
   };
 });
 async function complete(ctx: CompletionContext) {
-  if (!file || isLarge()) return null;
+  if (!file || isLarge() || !settings.completion) return null;
   const word = ctx.matchBefore(/[\w]+/);
   if (
     !ctx.explicit &&
@@ -201,7 +221,13 @@ async function complete(ctx: CompletionContext) {
     position: at(ctx.pos),
     context: { triggerKind: 1 },
   }).catch(() => null);
-  if (ctx.aborted || !result || completionRevision !== revision) return null;
+  if (
+    ctx.aborted ||
+    !result ||
+    completionRevision !== revision ||
+    !settings.completion
+  )
+    return null;
   const items = Array.isArray(result) ? result : result.items || [];
   return {
     from: word?.from ?? ctx.pos,
@@ -217,7 +243,12 @@ async function complete(ctx: CompletionContext) {
             : "property",
       apply: (v: EditorView, c: any, from: number, to: number) =>
         run(async () => {
-          if (session.readOnly || lockToken || completionRevision !== revision)
+          if (
+            session.readOnly ||
+            lockToken ||
+            completionRevision !== revision ||
+            !settings.completion
+          )
             return;
           const rev = revision;
           let item = i;
@@ -225,7 +256,7 @@ async function complete(ctx: CompletionContext) {
             const reply = await call({ action: "completionResolve", item: i });
             item = { ...i, ...reply.result };
           }
-          if (rev !== revision) return;
+          if (rev !== revision || !settings.completion) return;
           applyCompletion(v, c, item, from, to, orca.locale);
         }),
       info:
@@ -249,6 +280,30 @@ const view = new EditorView({
       ),
       renameLock.of([]),
       signatureField,
+      actionField,
+      lspDecorations({
+        register: (refresh) => {
+          refreshLspLayers = refresh;
+        },
+        settings: () => settings,
+        connected: () => !!file,
+        request: (kind, text, signal) =>
+          call(
+            {
+              action: "decorations",
+              kind,
+              text: (bom ? "\uFEFF" : "") + text,
+              range: {
+                start: { line: 0, character: 0 },
+                end: at(view.state.doc.length),
+              },
+            },
+            signal,
+          ),
+        unsupported: (_kind, message) => {
+          status(message, true);
+        },
+      }),
       language.of(largeDocument(session.value) ? [] : pythonWithHighlighting()),
       hover,
       jumpable({
@@ -292,6 +347,20 @@ const view = new EditorView({
       EditorView.editable.of(!session.readOnly),
       keymap.of([
         {
+          key: "Alt-Enter",
+          run: () => {
+            run(codeActions);
+            return true;
+          },
+        },
+        {
+          key: "Mod-.",
+          run: () => {
+            run(codeActions);
+            return true;
+          },
+        },
+        {
           key: "Mod-Shift-Space",
           run: () => {
             run(() => signatureHelp());
@@ -303,6 +372,7 @@ const view = new EditorView({
           run: () => {
             signatureActive = false;
             view.dispatch({ effects: signatureEffect.of(null) });
+            view.dispatch({ effects: actionEffect.of(null) });
             return false;
           },
         },
@@ -390,7 +460,9 @@ const view = new EditorView({
           if (nextLarge !== large) {
             large = nextLarge;
             view.dispatch({
-              effects: language.reconfigure(large ? [] : pythonWithHighlighting()),
+              effects: language.reconfigure(
+                large ? [] : pythonWithHighlighting(),
+              ),
             });
             if (large) {
               showDiagnostics([]);
@@ -510,7 +582,7 @@ run(async () => {
 });
 
 function showDiagnostics(rows: any[]) {
-  diagnosticRows = isLarge() ? [] : rows;
+  diagnosticRows = isLarge() || !settings.diagnostics ? [] : rows;
   view.dispatch(
     setDiagnostics(
       view.state,
@@ -538,13 +610,30 @@ orca.plugin.on("python.diagnostics", (d) => {
     file &&
     samePath(d.path, file) &&
     (d.version === undefined || d.version >= version)
-  )
+  ) {
     showDiagnostics(d.diagnostics);
+    view.dispatch({ effects: refreshDecorations.of(null) });
+  }
+});
+orca.plugin.on("python.languageServer", () => {
+  if (file) view.dispatch({ effects: refreshDecorations.of(null) });
 });
 orca.plugin.on("python.problems", (summary) => {
   problemSummary = summary;
   if (panelIs(tr("diagnostics"))) drawProblems();
 });
+function applySettings(value: Settings) {
+  settings = normalizeSettings(value);
+  if (!settings.completion) closeCompletion(view);
+  view.dispatch({ effects: refreshDecorations.of(null) });
+  if (!settings.diagnostics) showDiagnostics([]);
+  else if (file && !isLarge())
+    run(async () => {
+      const r = await call({ action: "diagnostics", text: bufferText() });
+      showDiagnostics(r.diagnostics || []);
+    });
+}
+orca.plugin.on("python.settings", ({ settings }) => applySettings(settings));
 orca.plugin.on("python.draftCheck", (check) => {
   if (!file || !check.paths.some((p) => samePath(p, file))) return;
   lockToken = check.token;
@@ -785,6 +874,106 @@ async function rename() {
   });
   input.focus();
 }
+async function codeActions() {
+  if (!file) throw new Error(tr("notConnected"));
+  if (isLarge() || largeDocument(bufferText()))
+    throw new Error(tr("largeFile"));
+  if (session.readOnly || lockToken) throw new Error(tr("readOnly"));
+  const rev = revision,
+    selection = view.state.selection.main;
+  const reply = await call({
+    action: "codeActions",
+    text: bufferText(),
+    range: { start: at(selection.from), end: at(selection.to) },
+  });
+  if (rev !== revision || selection !== view.state.selection.main) return;
+  view.dispatch({
+    effects: actionEffect.of({
+      pos: selection.head,
+      above: false,
+      create() {
+        const dom = document.createElement("div");
+        dom.className = "py-actions";
+        dom.setAttribute("role", "menu");
+        dom.setAttribute("aria-label", tr("codeActions"));
+        const items = reply.items || [];
+        if (!items.length) {
+          const empty = document.createElement("p");
+          empty.textContent = reply.unsupported || tr("noActions");
+          dom.append(empty);
+        }
+        for (const item of items) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.setAttribute("role", "menuitem");
+          const title = document.createElement("span"),
+            kind = document.createElement("small");
+          title.textContent = item.title;
+          kind.textContent = item.kind;
+          button.append(title, kind);
+          button.onclick = () =>
+            run(async () => {
+              if (rev !== revision) throw new Error(tr("actionChanged"));
+              view.dispatch({ effects: actionEffect.of(null) });
+              const preview = await call({
+                action: "codeActionPreview",
+                token: reply.token,
+                index: item.index,
+                text: bufferText(),
+              });
+              if (rev !== revision) throw new Error(tr("actionChanged"));
+              const box = list(tr("codeActions"));
+              note(box, tr("renameWarning"));
+              for (const f of preview.files) note(box, f.path);
+              let busy = false;
+              row(box, tr("applyAction"), async () => {
+                if (busy) return;
+                if (rev !== revision) throw new Error(tr("actionChanged"));
+                busy = true;
+                box
+                  .querySelectorAll("button")
+                  .forEach((b) => (b.disabled = true));
+                try {
+                  await call({
+                    action: "codeActionApply",
+                    token: preview.token,
+                    text: bufferText(),
+                  });
+                  status(tr("actionApplied"));
+                  el("results").hidden = true;
+                } catch (error: any) {
+                  note(box, error.message);
+                }
+              });
+              row(box, tr("cancel"), async () => {
+                await call({ action: "renameCancel" });
+                el("results").hidden = true;
+              });
+            });
+          dom.append(button);
+        }
+        dom.addEventListener("keydown", (e) => {
+          const buttons = [...dom.querySelectorAll("button")],
+            i = buttons.indexOf(document.activeElement as HTMLButtonElement);
+          if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+            buttons[
+              (i + (e.key === "ArrowDown" ? 1 : -1) + buttons.length) %
+                buttons.length
+            ]?.focus();
+            e.preventDefault();
+          }
+          if (e.key === "Escape") {
+            view.dispatch({ effects: actionEffect.of(null) });
+            view.focus();
+            e.preventDefault();
+          }
+        });
+        queueMicrotask(() => dom.querySelector("button")?.focus());
+        return { dom };
+      },
+    }),
+  });
+}
 async function format() {
   if (session.readOnly) throw new Error(tr("readOnly"));
   if (isLarge()) throw new Error(tr("largeFile"));
@@ -826,6 +1015,7 @@ function connect(path?: string): Promise<void> {
       return;
     }
     file = reply.path;
+    applySettings(reply.settings || settings);
     version = reply.version;
     const name = file.replace(/\\/g, "/").split("/").pop();
     status(name + " · " + (isLarge() ? tr("largeFile") : tr("readyOnDemand")));
@@ -833,6 +1023,7 @@ function connect(path?: string): Promise<void> {
     problemSummary = (await call({ action: "problems" })).summary;
     await consumeReveal(reply.reveal);
     if (panelIs(tr("selectFile"))) el("results").hidden = true;
+    await refreshLspLayers();
   })().finally(() => {
     connecting = undefined;
   });
@@ -846,6 +1037,7 @@ toolbar({
   diagnostics: problems,
   rename,
   format,
+  codeActions,
 });
 window.addEventListener("focus", () => {
   if (file)

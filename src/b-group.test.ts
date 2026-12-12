@@ -392,7 +392,7 @@ test("Problems panel uses relative paths, live summaries and the existing naviga
     JSON.stringify(rendered.tree()).includes("python_demo/models.py"),
     JSON.stringify({ tree: rendered.tree(), calls }),
   );
-  await rendered.press(rendered.findAll({ type: "Button" })[0]!);
+  await rendered.press({ type: "Button", text: /python_demo\/models\.py/ });
   assert.deepEqual(calls.at(-1), {
     action: "open",
     uri: problem.uri,

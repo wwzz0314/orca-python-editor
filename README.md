@@ -1,16 +1,16 @@
 # Python Editor for Orca
 
-A local Python editor with Pyright navigation, hover documentation, references, outline, completion with automatic imports and snippets, parameter hints, Problems and cross-file rename.
+A local Python editor with basedpyright/Pyright navigation, hover, completion, cross-file rename, code actions, semantic highlighting and inlay hints.
 
 ![Python Editor in dark mode](docs/screenshots/python-editor-dark.png)
 
 ## Requirements and installation
 
 - Desktop Orca 1.4.285 or later, with plugins enabled.
-- A local workspace and a local Pyright installation. Install `pyright-langserver` yourself; the plugin never downloads a language server or other runtime dependencies.
-- Put the language server on `PATH`, or set `PYRIGHT_LANGSERVER` to its full executable path before starting Orca.
+- A local workspace and a local language server. **basedpyright is required for semantic highlighting and inlay hints**; standard Pyright provides the core features. Install either yourself, for example `uv tool install basedpyright`; the plugin never downloads runtime dependencies.
+- Put the server on `PATH`, set `BASEDPYRIGHT_LANGSERVER` / `PYRIGHT_LANGSERVER`, or save an executable path in the Python Editor side panel.
 
-Discovery checks `PYRIGHT_LANGSERVER` first, then each `PATH` directory. On Windows it checks `pyright-langserver.cmd` and `pyright-langserver.exe`; on macOS and Linux it checks `pyright-langserver`. Windows command paths are quoted as a whole, including spaces. A missing server produces an actionable error on the first language action.
+The panel's path override has highest priority. Automatic discovery checks `BASEDPYRIGHT_LANGSERVER`, PATH's `basedpyright-langserver`, then `PYRIGHT_LANGSERVER` and PATH's `pyright-langserver`. Windows checks native `.exe` launchers and `.cmd` wrappers; macOS/Linux check the unsuffixed executable. Windows command paths are quoted as a whole. A missing server produces an actionable error on the first language action.
 
 Install this plugin folder through Orca's plugin manager, or load a checkout for development:
 
@@ -23,6 +23,8 @@ Review the access Orca prints and run its returned approval command if required.
 ### Optional Ruff formatter
 
 Install Ruff yourself with `pip install ruff` or `uv tool install ruff`. Discovery checks `RUFF_BIN`, then `PATH` (`ruff.exe` on Windows, `ruff` elsewhere). Restart Orca after changing its environment. Missing Ruff produces the installation instructions when you choose Format document.
+
+The side panel's Ruff path overrides discovery immediately. Paths must be empty or identify existing files; number fields require integers within their displayed ranges. Save and Restore defaults persist the `settings` storage key and reconfigure connected editors. All settings live in the plugin panel, with English and Chinese labels. Defaults: both paths empty, semantic highlighting/inlay hints/diagnostics/completion enabled, two roots and three idle minutes. Unsupported semantic/inlay switches stay disabled and explain the basedpyright requirement until an opened Python file confirms server capabilities.
 
 Formatting launches one `ruff format --stdin-filename <absolute-file> -` process with the current buffer on stdin. Ruff discovers the project's configuration using that filename; no temporary source file is written. The process stops after ten seconds and reports stderr on failure. The result replaces the draft in one undoable edit, retaining its line endings and BOM. No Ruff server stays running.
 
@@ -37,6 +39,7 @@ Formatting launches one `ruff format --stdin-filename <absolute-file> -` process
 | Completion | Ctrl+Space, or type an identifier or dot |
 | Preview and apply rename to disk | F2 |
 | Parameter hints | Ctrl+Shift+Space, or type `(` / `,` |
+| Quick fixes / code actions | Alt+Enter or Ctrl/Cmd+. |
 | Format document with Ruff | Ctrl+Alt+F |
 | Search | Ctrl+F / Cmd+F |
 | Save | Orca's normal Save command |
@@ -49,25 +52,29 @@ The editor follows Orca's theme, editor font, font size, line height, ligatures 
 
 Rename previews list every affected file and line count. Apply writes all listed files to disk after checking paths, permissions, current disk contents and open Python Editor drafts. Save unsaved drafts first. The worker asks every affected Python Editor frame for its latest text and briefly disables editing during commit; a missing response refuses the operation. Files are staged beside the originals, then atomically replaced individually. A later failure rolls back earlier replacements; if external changes prevent rollback, the error lists retained backups. Preview expires after one minute. Transactions are bounded to 100 files and 8 MB of original text. Disk rename has no editor undo; use version control to revert.
 
+Code actions use the cursor or selection and cached diagnostics. Their popover lists the server's titles and kinds; choosing an action previews its files, then Apply uses the same WorkspaceEdit normalization, draft checks, atomic writes and rollback as rename. Save affected drafts first. Only commands advertised by the current server can execute; unsupported commands report an error. Cold analysis can initially return no actions; request again after diagnostics arrive. basedpyright can suggest imports for workspace classes, while standard Pyright offers fewer actions.
+
+Semantic colors use the server's own token legend with the existing light/dark syntax palette; type and argument widgets use Orca's muted foreground. Changes debounce for 250 ms, with stale results discarded and superseded LSP requests cancelled. Inlay hints show inferred variable/return types and `param=` labels. Neither feature modifies the source. Turning a feature off clears its decorations immediately; large documents skip both requests.
+
 Problems summarizes Pyright diagnostics from analyzed files across active roots, ordered by severity and showing relative paths. It is available in the toolbar and the Python Editor side panel. Selecting a row opens the target and reveals its location. Inline diagnostics remain. Summary and inline events are coalesced, bounded below the host's payload limit and sent at most every 750 ms. Pyright analyzes open files, so Problems is not a full workspace scan.
 
 ## Memory on 8 GB machines
 
 Low-memory behavior is enabled by default:
 
-- Opening an editor binds the document without starting a language server. Pyright starts on the first definition, hover, outline, references, completion or Problems action.
-- One server is shared by all editors in the same workspace root. At most **two roots** have servers at once; using a third stops the least recently used server.
-- Servers stop after **three minutes** without language actions. The next action restarts them and replays open drafts, including background documents.
+- Binding alone does not start a server. Enabled semantic/inlay/diagnostic features request analysis when a Python editor opens; otherwise the first language action starts it. Opening the settings panel alone starts no server.
+- One server is shared per workspace root. The default limit is **two roots**, configurable from **one to three**; using an additional root stops the least recently used server before creating its replacement.
+- Servers stop after **three minutes** without language actions, configurable from **one to sixty minutes**. The next action restarts them and replays eligible open drafts.
 - Files over **1 MB of UTF-8 text or 5,000 lines** use definition-only mode. Diagnostics, completion and other language features are paused, and Python syntax parsing is disabled in the frame.
 - Result lists render in pages of 150 rows; only up to 1,000 inline diagnostics and 500 completion items are drawn.
 
-Pyright memory depends on imports, project size, stubs and the Python environment. The two-server limit controls process count, rather than imposing a fixed RSS budget. Opening files alone does not start indexing. A cold language action takes longer after idle shutdown or eviction.
+Language server memory depends on imports, project size, stubs and the Python environment. The root limit controls process count rather than imposing a fixed RSS budget. A cold language action takes longer after idle shutdown or eviction. New semantic/inlay/action requests have a global six-request limit, cancellation and bounded IPC/results.
 
 A small-project Windows probe measured about 125 MiB for one Pyright process tree and 251 MiB total after switching through three roots with two servers retained. Live editor JS heap samples were about 4 MiB. These are measurements of a small workload, not upper bounds for larger projects.
 
 ## Permissions and local access
 
-The plugin declares `workspace:read` and `workspace:write`. It uses them to read workspace information and open target workspaces/files for navigation. It does not use them to rename workspaces, run terminals or download dependencies.
+The plugin declares `workspace:read`, `workspace:write` and `storage:own`. Storage keeps its panel settings. The workspace capabilities read workspace information and open navigation targets. Adding storage requires Orca's renewed approval; no other capability or Orca Settings contribution is added.
 
 This is a **trusted worker** plugin: its Node worker runs with your local user account's access. It reads Python source to identify a document when the host does not provide its path, launches locally installed Pyright/Ruff, and writes rename transactions directly through Node filesystem APIs. Host capabilities do not sandbox Node filesystem access; the rename implementation itself enforces the selected workspace boundary. Normal typing, completion and formatting use Orca's document session.
 

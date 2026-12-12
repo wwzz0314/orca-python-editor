@@ -404,6 +404,38 @@ input::placeholder {
     opacity: 0.4;
   }
 }
+.py-actions {
+  min-width: 220px;
+  max-width: min(480px, 90vw);
+  max-height: 320px;
+  overflow: auto;
+  padding: 4px;
+  background: var(--orca-popover);
+  color: var(--orca-popover-foreground);
+  border-radius: 4px;
+}
+.py-actions button {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  text-align: left;
+  padding: 6px 8px;
+  border-radius: 3px;
+}
+.py-actions button:hover,
+.py-actions button:focus-visible {
+  background: var(--orca-accent);
+  color: var(--orca-accent-foreground);
+  outline: 1px solid var(--orca-ring);
+}
+.py-actions small {
+  color: var(--orca-muted-foreground);
+}
+.py-actions p {
+  padding: 8px;
+  color: var(--orca-muted-foreground);
+}
 @media (prefers-reduced-motion: reduce) {
   .loading .state-icon {
     animation: none;

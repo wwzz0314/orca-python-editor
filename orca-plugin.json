@@ -33,11 +33,7 @@
       {
         "title": "Python Editor",
         "entry": "editor/index.html",
-        "extensions": [
-          ".py",
-          ".pyi",
-          ".pyw"
-        ],
+        "extensions": [".py", ".pyi", ".pyw"],
         "frame": "isolated",
         "id": "python",
         "priority": "default"
@@ -45,6 +41,9 @@
     ]
   },
   "capabilities": [
+    {
+      "kind": "storage:own"
+    },
     {
       "kind": "workspace:read"
     },

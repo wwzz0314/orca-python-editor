@@ -19,6 +19,7 @@ export class LspClient {
       resolve(v: any): void;
       reject(e: Error): void;
       timer: ReturnType<typeof setTimeout>;
+      cleanup?: () => void;
     }
   >();
   private documents = new Map<string, { text: string; version: number }>();
@@ -66,6 +67,60 @@ export class LspClient {
       capabilities: {
         workspace: { configuration: true, workspaceFolders: true },
         textDocument: {
+          semanticTokens: {
+            requests: { range: true, full: true },
+            tokenTypes: [
+              "namespace",
+              "type",
+              "class",
+              "enum",
+              "interface",
+              "struct",
+              "typeParameter",
+              "parameter",
+              "variable",
+              "property",
+              "enumMember",
+              "event",
+              "function",
+              "method",
+              "macro",
+              "keyword",
+              "modifier",
+              "comment",
+              "string",
+              "number",
+              "regexp",
+              "operator",
+              "decorator",
+            ],
+            tokenModifiers: [
+              "declaration",
+              "definition",
+              "readonly",
+              "static",
+              "deprecated",
+              "abstract",
+              "async",
+              "modification",
+              "documentation",
+              "defaultLibrary",
+            ],
+            formats: ["relative"],
+            overlappingTokenSupport: false,
+            multilineTokenSupport: false,
+          },
+          inlayHint: { resolveSupport: { properties: [] } },
+          codeAction: {
+            codeActionLiteralSupport: {
+              codeActionKind: {
+                valueSet: ["quickfix", "refactor", "source.organizeImports"],
+              },
+            },
+            dataSupport: true,
+            resolveSupport: { properties: ["edit", "command"] },
+            disabledSupport: true,
+          },
           synchronization: { didSave: true },
           hover: { contentFormat: ["plaintext"] },
           completion: {
@@ -115,21 +170,34 @@ export class LspClient {
   send(method: string, params: any) {
     this.write({ jsonrpc: "2.0", method, params });
   }
-  request(method: string, params: any): Promise<any> {
+  request(method: string, params: any, signal?: AbortSignal): Promise<any> {
+    if (signal?.aborted) return Promise.reject(new Error("Request cancelled"));
     const id = ++this.next;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const cancel = (message: string) => {
+        const entry = this.pending.get(id);
+        if (!entry) return;
+        clearTimeout(entry.timer);
+        entry.cleanup?.();
         this.pending.delete(id);
         try {
           this.send("$/cancelRequest", { id });
         } catch {}
-        reject(new Error(t(this.locale, "timeout") + method));
-      }, 25000);
-      this.pending.set(id, { resolve, reject, timer });
+        reject(new Error(message));
+      };
+      const abort = () => cancel("Request cancelled");
+      const timer = setTimeout(
+        () => cancel(t(this.locale, "timeout") + method),
+        25000,
+      );
+      const cleanup = () => signal?.removeEventListener("abort", abort);
+      this.pending.set(id, { resolve, reject, timer, cleanup });
+      signal?.addEventListener("abort", abort, { once: true });
       try {
         this.write({ jsonrpc: "2.0", id, method, params });
       } catch (e) {
         clearTimeout(timer);
+        cleanup();
         this.pending.delete(id);
         reject(e);
       }
@@ -205,6 +273,7 @@ export class LspClient {
     const entry = this.pending.get(msg.id);
     if (entry) {
       clearTimeout(entry.timer);
+      entry.cleanup?.();
       this.pending.delete(msg.id);
       msg.error
         ? entry.reject(new Error(msg.error.message))
@@ -243,6 +312,7 @@ export class LspClient {
     this.stopped = true;
     for (const p of this.pending.values()) {
       clearTimeout(p.timer);
+      p.cleanup?.();
       p.reject(error);
     }
     this.pending.clear();

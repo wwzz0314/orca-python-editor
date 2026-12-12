@@ -49,7 +49,8 @@ const styledPython = pythonLanguage.configure({
     styleTags({
       "Decorator/VariableName Decorator/PropertyName": tags.annotation,
       "ExpressionStatement/String": tags.docString,
-      "TypeDef/VariableName TypeDef/MemberExpression/PropertyName": tags.typeName,
+      "TypeDef/VariableName TypeDef/MemberExpression/PropertyName":
+        tags.typeName,
       "⚠": tags.invalid,
     }),
   ],
@@ -196,6 +197,33 @@ export function colors(dark: boolean) {
           borderColor: "var(--orca-border)",
         },
         ".cm-specialChar": { color: "var(--orca-primary)" },
+        ".cm-line .sem-tok.sem-parameter, .cm-line .sem-tok.sem-variable, .cm-line .sem-tok.sem-property":
+          { color: palette.variable },
+        ".cm-line .sem-tok.sem-function, .cm-line .sem-tok.sem-method, .cm-line .sem-tok.sem-decorator":
+          { color: palette.function },
+        ".cm-line .sem-tok.sem-namespace, .cm-line .sem-tok.sem-module, .cm-line .sem-tok.sem-type, .cm-line .sem-tok.sem-class, .cm-line .sem-tok.sem-interface, .cm-line .sem-tok.sem-enum, .cm-line .sem-tok.sem-typeParameter":
+          { color: palette.type },
+        ".cm-line .sem-tok.sem-keyword, .cm-line .sem-tok.sem-modifier": {
+          color: palette.keyword,
+        },
+        ".cm-line .sem-tok.sem-comment": { color: palette.comment },
+        ".cm-line .sem-tok.sem-string, .cm-line .sem-tok.sem-regexp": {
+          color: palette.string,
+        },
+        ".cm-line .sem-tok.sem-number, .cm-line .sem-tok.sem-enumMember": {
+          color: palette.number,
+        },
+        ".cm-line .sem-tok.sem-mod-defaultLibrary, .cm-line .sem-tok.sem-mod-builtin":
+          { color: palette.self },
+        ".cm-line .sem-tok.sem-selfParameter, .cm-line .sem-tok.sem-clsParameter":
+          { color: palette.self },
+        ".cm-line .sem-tok.sem-mod-readonly": { fontStyle: "italic" },
+        ".py-inlay-hint": {
+          fontSize: "12px",
+          color: "var(--orca-muted-foreground)",
+          pointerEvents: "none",
+          userSelect: "none",
+        },
       },
       { dark },
     ),

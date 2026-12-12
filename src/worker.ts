@@ -16,6 +16,13 @@ import {
 } from "./workspaceEdit";
 import { formatWithRuff } from "./ruff";
 import { Problems } from "./problems";
+import {
+  defaults,
+  normalizeSettings,
+  settingsErrors,
+  type Settings,
+} from "./settings";
+import { filterCodeActions, actionCommand } from "./codeActions";
 type Binding = {
   path: string;
   root: string;
@@ -38,8 +45,28 @@ let diagnosticTimer: ReturnType<typeof setTimeout> | undefined;
 const queuedDiagnostics = new Map<string, any>();
 const previews = new Map<
   string,
-  { token: string; root: string; files: PreparedFile[]; expires: number }
+  {
+    token: string;
+    root: string;
+    files: PreparedFile[];
+    expires: number;
+    command?: any;
+    client?: LspClient;
+    source: string;
+  }
 >();
+const actionMenus = new Map<
+  string,
+  { token: string; text: string; items: any[]; expires: number }
+>();
+const background = new Map<string, AbortController>();
+function cancelBackground(id?: string) {
+  for (const [key, controller] of background)
+    if (!id || key.startsWith(id + ":")) {
+      controller.abort();
+      background.delete(key);
+    }
+}
 let previewTimer: ReturnType<typeof setTimeout> | undefined;
 let applying = false;
 let formatting = false;
@@ -98,6 +125,67 @@ async function matching(root: string, text: string): Promise<string[]> {
   return found;
 }
 export default function activate(orca: OrcaWorkerApi) {
+  let settings: Settings = { ...defaults };
+  function languageServer() {
+    let executable = settings.pyrightPath;
+    if (!executable)
+      try {
+        executable = findPyright();
+      } catch {}
+    const active = clients
+      .roots()
+      .map((root) => clients.peek(root))
+      .find((client) => client && !client.stopped);
+    const capability = active?.capabilities;
+    return {
+      name: /basedpyright/i.test(executable)
+        ? "basedpyright"
+        : executable
+          ? "pyright"
+          : "",
+      executable,
+      ready: !!capability && Object.keys(capability).length > 0,
+      semanticHighlighting:
+        !!capability?.semanticTokensProvider?.legend &&
+        !!(
+          capability.semanticTokensProvider.full ||
+          capability.semanticTokensProvider.range
+        ),
+      inlayHints: !!capability?.inlayHintProvider,
+    };
+  }
+  function configure(next: Settings) {
+    if (JSON.stringify(settings) === JSON.stringify(next)) return;
+    const restart =
+      next.pyrightPath !== settings.pyrightPath ||
+      next.diagnostics !== settings.diagnostics;
+    settings = next;
+    cancelBackground();
+    actionMenus.clear();
+    if (restart) clients.clear();
+    clients.configure(settings.maxRoots, settings.idleMinutes * 60_000);
+    if (!settings.diagnostics || restart) {
+      diagnostics.clear();
+      problems.clear();
+      queuedDiagnostics.clear();
+      for (const b of bindings.values())
+        queuedDiagnostics.set(key(b.path), { path: b.path, diagnostics: [] });
+      queueProblems();
+    }
+    orca.panels.post("python.settings", { settings });
+    orca.panels.post("python.languageServer", languageServer());
+  }
+  const settingsReady = orca.storage
+    .get("settings")
+    .then((value) => configure(normalizeSettings(value)));
+  void settingsReady.catch((error) => orca.log(String(error)));
+  orca.storage.onDidChange((change) => {
+    if (change.key === "settings")
+      void orca.storage
+        .get("settings")
+        .then((value) => configure(normalizeSettings(value)))
+        .catch((error) => orca.log(String(error)));
+  });
   function queueProblems() {
     if (diagnosticTimer) return;
     diagnosticTimer = setTimeout(() => {
@@ -122,6 +210,7 @@ export default function activate(orca: OrcaWorkerApi) {
           root,
           (method, data) => {
             if (method === "textDocument/publishDiagnostics") {
+              if (!settings.diagnostics) return;
               const file = fromUri(data.uri);
               if (
                 [...bindings.values()].some(
@@ -181,7 +270,7 @@ export default function activate(orca: OrcaWorkerApi) {
               });
             else if (method === "log") orca.log(String(data));
           },
-          findPyright({ locale }),
+          settings.pyrightPath || findPyright({ locale }),
           locale,
         ),
     );
@@ -197,21 +286,52 @@ export default function activate(orca: OrcaWorkerApi) {
     // Replay every open draft into a replacement server, including background editors.
     for (const b of bindings.values()) {
       if (key(b.root) !== key(root)) continue;
+      if (largeDocument(b.text)) continue;
       b.client = client;
       b.version = await client.sync(b.path, b.text);
     }
+    await client.ready;
+    orca.panels.post("python.languageServer", languageServer());
     return client;
   }
   async function dispatch(
     input: Request,
     context: PanelRequestContext,
   ): Promise<Reply> {
+    await settingsReady;
     const { action } = input,
       id = context.panel.id;
     const locale = typeof input.locale === "string" ? input.locale : "en";
     if (input.metrics && typeof input.metrics.usedJSHeapSize === "number")
       frameMetrics.set(id, input.metrics);
     const text = (name: Parameters<typeof t>[1]) => t(locale, name);
+    if (action === "settingsGet")
+      return { settings, languageServer: languageServer() };
+    if (action === "settingsSave" || action === "settingsReset") {
+      if (applying) throw new Error(text("loading"));
+      const value =
+        action === "settingsReset" ? { ...defaults } : input.settings || {};
+      const errors = settingsErrors(value);
+      for (const k of ["pyrightPath", "ruffPath"] as const) {
+        if (typeof value[k] !== "string") errors[k] = "settingsPath";
+        else if (
+          value[k].trim() &&
+          !(await stat(value[k].trim()).catch(() => null))?.isFile()
+        )
+          errors[k] = "settingsPath";
+      }
+      if (Object.keys(errors).length) return { errors };
+      const next = normalizeSettings({
+        ...value,
+        maxRoots: Number(value.maxRoots),
+        idleMinutes: Number(value.idleMinutes),
+      });
+      for (const k of ["pyrightPath", "ruffPath"] as const)
+        if (next[k]) next[k] = path.resolve(next[k]);
+      await orca.storage.set("settings", next);
+      configure(next);
+      return { settings, languageServer: languageServer() };
+    }
     if (action === "problems") return { summary: problems.summary() };
     if (action === "draftSnapshot") {
       const check = draftCheck;
@@ -236,7 +356,7 @@ export default function activate(orca: OrcaWorkerApi) {
       return {
         pyright: (() => {
           try {
-            return findPyright();
+            return settings.pyrightPath || findPyright();
           } catch {
             return null;
           }
@@ -245,7 +365,11 @@ export default function activate(orca: OrcaWorkerApi) {
         roots: clients.roots(),
         processes: clients
           .roots()
-          .map((root) => ({ root, pid: clients.peek(root)?.pid })),
+          .map((root) => ({
+            root,
+            pid: clients.peek(root)?.pid,
+            capabilities: clients.peek(root)?.capabilities,
+          })),
         memory: process.memoryUsage(),
         frames: [...bindings.entries()].map(([id, b]) => ({
           id,
@@ -263,8 +387,12 @@ export default function activate(orca: OrcaWorkerApi) {
           version: b.version,
         })),
         pending: pending.snapshot(),
+        settings,
+        languageServer: languageServer(),
       };
     if (action === "bind") {
+      cancelBackground(id);
+      actionMenus.delete(id);
       const workspaces = await rows();
       let file: string | undefined;
       const identity = (
@@ -343,6 +471,7 @@ export default function activate(orca: OrcaWorkerApi) {
         diagnostics: diagnostics.get(key(actual))?.diagnostics || [],
         state: "resolved",
         reveal: pending.get(actual),
+        settings,
       };
     }
     if (action === "open") {
@@ -376,6 +505,8 @@ export default function activate(orca: OrcaWorkerApi) {
       return { ok: true };
     }
     if (action === "close") {
+      cancelBackground(id);
+      actionMenus.delete(id);
       previews.delete(id);
       bindings.delete(id);
       frameMetrics.delete(id);
@@ -386,13 +517,18 @@ export default function activate(orca: OrcaWorkerApi) {
       return { ok: true };
     }
     if (action === "sync") {
+      if (b.text !== input.text) {
+        cancelBackground(id);
+        actionMenus.delete(id);
+      }
       b.text = input.text;
       if (
         b.client &&
         !b.client.stopped &&
         clients.peek(key(b.root)) === b.client
       )
-        b.version = await b.client.sync(b.path, b.text);
+        if (largeDocument(b.text)) b.client.close(b.path);
+        else b.version = await b.client.sync(b.path, b.text);
       return { version: b.version };
     }
     if (action === "format") {
@@ -401,12 +537,17 @@ export default function activate(orca: OrcaWorkerApi) {
       if (formatting) throw new Error(text("loading"));
       formatting = true;
       try {
-        return { text: await formatWithRuff(b.path, input.text, locale) };
+        return {
+          text: await formatWithRuff(b.path, input.text, locale, {
+            executable: settings.ruffPath || undefined,
+          }),
+        };
       } finally {
         formatting = false;
       }
     }
     if (action === "completionResolve") {
+      if (!settings.completion) return { result: input.item };
       if (largeDocument(b.text)) throw new Error(text("largeFile"));
       b.client = await server(b.root, locale);
       if (!b.client.capabilities.completionProvider?.resolveProvider)
@@ -415,26 +556,172 @@ export default function activate(orca: OrcaWorkerApi) {
         result: await b.client.request("completionItem/resolve", input.item),
       };
     }
-    if (action === "renamePreview") {
+    if (action === "decorations" || action === "codeActions") {
+      const kind = action === "codeActions" ? "codeAction" : input.kind;
+      if (!["semantic", "inlay", "codeAction"].includes(kind))
+        throw new Error("Unsupported decoration request");
+      if (typeof input.text === "string") b.text = input.text;
+      if (largeDocument(b.text)) return { result: null, limited: true };
+      if (
+        (kind === "semantic" && !settings.semanticHighlighting) ||
+        (kind === "inlay" && !settings.inlayHints)
+      )
+        return { result: null, disabled: true };
+      const requestKey = id + ":" + kind;
+      background.get(requestKey)?.abort();
+      background.delete(requestKey);
+      if (background.size >= 6) return { result: null, busy: true };
+      const controller = new AbortController();
+      background.set(requestKey, controller);
+      const signal = AbortSignal.any([controller.signal, context.signal]);
+      const source = b.text;
+      try {
+        b.client = await server(b.root, locale);
+        if (signal.aborted || source !== b.text)
+          return { result: null, stale: true };
+        b.version = await b.client.sync(b.path, source);
+        if (signal.aborted) return { result: null, stale: true };
+        const capabilities = b.client.capabilities;
+        const provider = capabilities.semanticTokensProvider;
+        let method: string,
+          params: any = { textDocument: { uri: uri(b.path) } };
+        if (kind === "semantic") {
+          if (!provider?.legend || (!provider.full && !provider.range))
+            return {
+              result: null,
+              unsupported: text("noSemantic"),
+              capabilities,
+            };
+          method =
+            "textDocument/semanticTokens/" + (provider.full ? "full" : "range");
+          if (!provider.full) params.range = input.range;
+        } else if (kind === "inlay") {
+          if (!capabilities.inlayHintProvider)
+            return { result: null, unsupported: text("noInlay"), capabilities };
+          method = "textDocument/inlayHint";
+          params.range = input.range;
+        } else {
+          if (!capabilities.codeActionProvider)
+            return { items: [], unsupported: text("noActions") };
+          method = "textDocument/codeAction";
+          params.range = input.range;
+          params.context = {
+            diagnostics:
+              diagnostics
+                .get(key(b.path))
+                ?.diagnostics.filter((d) => {
+                  const cmp = (a: Position, c: Position) =>
+                    a.line - c.line || a.character - c.character;
+                  return (
+                    d.range &&
+                    cmp(d.range.start, input.range.end) <= 0 &&
+                    cmp(d.range.end, input.range.start) >= 0
+                  );
+                })
+                .slice(0, 200) || [],
+            triggerKind: 1,
+          };
+        }
+        const result = await b.client.request(method, params, signal);
+        if (source !== b.text || signal.aborted)
+          return { result: null, stale: true };
+        if (kind === "codeAction") {
+          if (JSON.stringify(result)?.length > 500_000)
+            return { items: [], limited: true };
+          const items = filterCodeActions(result),
+            token = randomUUID();
+          actionMenus.set(id, {
+            token,
+            text: source,
+            items,
+            expires: Date.now() + 60_000,
+          });
+          while (actionMenus.size > 8)
+            actionMenus.delete(actionMenus.keys().next().value!);
+          return {
+            token,
+            items: items.map((a, index) => ({
+              index,
+              title: a.title,
+              kind: a.kind || "",
+            })),
+          };
+        }
+        // Bound IPC output as well as renderer allocation.
+        if (
+          kind === "semantic" &&
+          (!Array.isArray(result?.data) || result.data.length > 250_000)
+        )
+          return { result: null };
+        if (JSON.stringify(result)?.length > 500_000)
+          return { result: null, limited: true };
+        return {
+          result:
+            kind === "inlay" && Array.isArray(result)
+              ? result.slice(0, 2000)
+              : result,
+          legend: provider?.legend,
+          version: b.version,
+        };
+      } finally {
+        if (background.get(requestKey) === controller)
+          background.delete(requestKey);
+      }
+    }
+    if (action === "renamePreview" || action === "codeActionPreview") {
       if (applying) throw new Error(text("loading"));
       previews.clear(); // One bounded transaction globally, expires after one minute.
       if (b.readOnly) throw new Error(text("readOnly"));
       if (largeDocument(input.text)) throw new Error(text("largeFile"));
-      if (!/^[A-Za-z_]\w*$/.test(input.newName))
+      if (action === "renamePreview" && !/^[A-Za-z_]\w*$/.test(input.newName))
         throw new Error(text("invalidName"));
       b.text = input.text;
       b.client = await server(b.root, locale);
       b.version = await b.client.sync(b.path, b.text);
-      // Resolve imports before a cold rename builds the cross-file reference graph.
-      await b.client.request("textDocument/hover", {
-        textDocument: { uri: uri(b.path) },
-        position: input.position,
-      });
-      const edit = await b.client.request("textDocument/rename", {
-        textDocument: { uri: uri(b.path) },
-        position: input.position,
-        newName: input.newName,
-      });
+      let edit: any, command: any;
+      if (action === "renamePreview") {
+        // Resolve imports before a cold rename builds the cross-file reference graph.
+        await b.client.request("textDocument/hover", {
+          textDocument: { uri: uri(b.path) },
+          position: input.position,
+        });
+        edit = await b.client.request("textDocument/rename", {
+          textDocument: { uri: uri(b.path) },
+          position: input.position,
+          newName: input.newName,
+        });
+      } else {
+        const menu = actionMenus.get(id);
+        if (
+          !menu ||
+          menu.token !== input.token ||
+          menu.text !== input.text ||
+          menu.expires < Date.now()
+        )
+          throw new Error(text("actionChanged"));
+        let item = menu.items[input.index];
+        if (!item) throw new Error(text("actionChanged"));
+        if (
+          !item.edit &&
+          typeof item.command !== "string" &&
+          b.client.capabilities.codeActionProvider?.resolveProvider
+        )
+          item = await b.client.request(
+            "codeAction/resolve",
+            item,
+            context.signal,
+          );
+        command = actionCommand(item);
+        if (
+          command &&
+          !b.client.capabilities.executeCommandProvider?.commands?.includes(
+            command.command,
+          )
+        )
+          throw new Error(text("unsupportedCommand") + command.command);
+        edit = item.edit;
+        if (!edit && !command) throw new Error(text("noActions"));
+      }
       const files = await prepareWorkspaceEdit(
         b.root,
         normalizeWorkspaceEdit(edit, locale),
@@ -447,12 +734,16 @@ export default function activate(orca: OrcaWorkerApi) {
         root: b.root,
         files,
         expires: Date.now() + 60_000,
+        command,
+        client: b.client,
+        source: input.text,
       });
       clearTimeout(previewTimer);
       previewTimer = setTimeout(() => previews.clear(), 60_000);
       previewTimer.unref?.();
       return {
         token,
+        command: command?.command,
         files: files.map((f) => {
           const lines = new Set<number>();
           for (const e of f.edits)
@@ -466,7 +757,7 @@ export default function activate(orca: OrcaWorkerApi) {
         }),
       };
     }
-    if (action === "renameApply") {
+    if (action === "renameApply" || action === "codeActionApply") {
       const preview = previews.get(id);
       if (
         !preview ||
@@ -475,6 +766,8 @@ export default function activate(orca: OrcaWorkerApi) {
       )
         throw new Error(text("changed"));
       if (applying) throw new Error(text("loading"));
+      if (b.readOnly) throw new Error(text("readOnly"));
+      if (preview.source !== input.text) throw new Error(text("actionChanged"));
       applying = true;
       const token = randomUUID();
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -522,6 +815,23 @@ export default function activate(orca: OrcaWorkerApi) {
           orca.log(String(error));
         }
         previews.delete(id);
+        if (preview.command) {
+          if (!preview.client || preview.client.stopped)
+            throw new Error(text("pyrightStopped"));
+          try {
+            await preview.client.request(
+              "workspace/executeCommand",
+              preview.command,
+              context.signal,
+            );
+          } catch (error) {
+            throw new Error(
+              (preview.files.length
+                ? text("editAppliedCommandFailed")
+                : text("unsupportedCommand")) + String(error),
+            );
+          }
+        }
         return { ok: true };
       } finally {
         clearTimeout(timer);
@@ -531,6 +841,7 @@ export default function activate(orca: OrcaWorkerApi) {
       }
     }
     if (action === "diagnostics") {
+      if (!settings.diagnostics) return { diagnostics: [], disabled: true };
       b.text = input.text ?? b.text;
       if (largeDocument(b.text)) return { diagnostics: [], limited: true };
       b.client = await server(b.root, locale);
@@ -541,6 +852,8 @@ export default function activate(orca: OrcaWorkerApi) {
       };
     }
     if (action === "feature") {
+      if (input.method === "completion" && !settings.completion)
+        return { result: [] };
       if (!features.has(input.method))
         throw new Error("Unsupported LSP method");
       if (typeof input.text === "string") b.text = input.text;
@@ -571,6 +884,8 @@ export default function activate(orca: OrcaWorkerApi) {
   });
 }
 export function deactivate() {
+  cancelBackground();
+  actionMenus.clear();
   clearTimeout(previewTimer);
   clearTimeout(diagnosticTimer);
   diagnosticTimer = undefined;

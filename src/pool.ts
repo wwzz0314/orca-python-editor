@@ -3,10 +3,18 @@ export class RootPool<T extends { stopped: boolean; dispose(): void }> {
   private entries = new Map<string, { value: T; used: number }>();
   private timer?: ReturnType<typeof setTimeout>;
   constructor(
-    readonly limit = 2,
-    readonly idleMs = 180_000,
+    public limit = 2,
+    public idleMs = 180_000,
     private clock = Date.now,
   ) {}
+  configure(limit: number, idleMs: number) {
+    this.limit = Math.max(1, Math.min(3, Math.floor(limit)));
+    this.idleMs = Math.max(60_000, Math.min(3_600_000, idleMs));
+    while (this.entries.size > this.limit)
+      this.remove(this.entries.keys().next().value!);
+    this.sweep();
+    this.schedule();
+  }
   acquire(root: string, create: () => T): { value: T; fresh: boolean } {
     this.sweep();
     const existing = this.entries.get(root);

@@ -232,6 +232,7 @@ export function toolbar(actions: Record<string, () => unknown>) {
     ["diagnostics", "", "secondary"],
     ["rename", "F2", "secondary"],
     ["format", "Ctrl+Alt+F", "menu"],
+    ["codeActions", "Alt+Enter", "menu"],
     ["connect", "", "menu"],
   ];
   for (const [name, key, group] of definitions) {
