@@ -1,0 +1,65 @@
+{
+  "manifestVersion": 2,
+  "id": "python-editor",
+  "name": "Python Editor",
+  "version": "0.1.0",
+  "description": "Offline Python editor with Pyright cross-file navigation",
+  "license": "MIT",
+  "author": {
+    "name": "wwzz0314"
+  },
+  "engines": {
+    "orca": ">=1.4.285"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "events": [
+      {
+        "on": "editor.typography.changed"
+      }
+    ],
+    "panels": [
+      {
+        "id": "python-editor",
+        "title": "Python Editor",
+        "icon": "blocks",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "customEditors": [
+      {
+        "title": "Python Editor",
+        "entry": "editor/index.html",
+        "extensions": [
+          ".py",
+          ".pyi",
+          ".pyw"
+        ],
+        "frame": "isolated",
+        "id": "python",
+        "priority": "default"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    }
+  ],
+  "screenshots": [
+    {
+      "path": "docs/screenshots/python-editor-light.png",
+      "alt": "Python Editor using Orca light theme"
+    },
+    {
+      "path": "docs/screenshots/python-editor-dark.png",
+      "alt": "Python Editor using Orca dark theme"
+    }
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "name": "orca-python-editor",
+  "version": "0.1.0",
+  "description": "Offline Python editor for Orca with Pyright navigation",
+  "main": "index.js",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "orca plugin test . --json",
+    "typecheck": "tsc -p ."
+  },
+  "keywords": [],
+  "author": "wwzz0314",
+  "license": "MIT",
+  "type": "module",
+  "dependencies": {
+    "@codemirror/autocomplete": "^6.20.4",
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/lang-python": "^6.2.1",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/lint": "^6.9.8",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.3",
+    "@lezer/highlight": "^1.2.5",
+    "codemirror": "^6.0.2"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "esbuild": "^0.28.2",
+    "prettier": "^3.10.2",
+    "typescript": "^7.0.2"
+  }
+}
