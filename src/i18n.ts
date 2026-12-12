@@ -1,4 +1,60 @@
 const messages = {
+  interfaceLanguage: ["Interface language", "界面语言"],
+  interfaceLanguageHint: [
+    "Preview this panel immediately; save to apply to all Python editors.",
+    "立即预览此面板；保存后应用于所有 Python 编辑器。",
+  ],
+  followOrca: ["Follow Orca", "跟随 Orca"],
+  languageEnglish: ["English", "英语"],
+  languageChinese: ["Simplified Chinese", "简体中文"],
+  settingsLanguage: ["Choose a supported interface language.", "请选择支持的界面语言。"],
+  shortcutBinding: ["{action} shortcut", "{action}快捷键"],
+  recordShortcut: ["Record {action}", "录制{action}"],
+  resetShortcut: ["Restore {action} default", "恢复{action}默认键位"],
+  record: ["Record", "录制"],
+  restoreDefault: ["Restore default", "恢复默认"],
+  recordNeedsEditor: [
+    "Open a Python file before recording.",
+    "先打开一个 Python 文件再录制。",
+  ],
+  recordGuide: [
+    "Press a shortcut in the editor. Escape cancels.",
+    "在编辑器中按下快捷键，Esc 取消。",
+  ],
+  recordOverlay: [
+    "Press a shortcut · Escape to cancel",
+    "按下快捷键，Esc 取消",
+  ],
+  recordSaved: ["Shortcut saved and applied.", "快捷键已保存并生效。"],
+  recordCancelled: ["Recording cancelled.", "已取消录制。"],
+  keyInvalid: [
+    "Use one key with optional Mod, Ctrl, Meta, Alt or Shift modifiers, for example Mod+Shift+K. A modifier alone is invalid.",
+    "请输入一个按键及可选的 Mod、Ctrl、Meta、Alt、Shift 修饰键，例如 Mod+Shift+K；不能只输入修饰键。",
+  ],
+  keyDuplicate: ["Conflicts with {action}.", "与「{action}」的快捷键冲突。"],
+  keyRecovered: [
+    "Invalid or legacy shortcuts restored to defaults: {actions}. Review and save to keep them.",
+    "无效或旧版键位已恢复默认：{actions}。请检查并保存。",
+  ],
+  keyGlobalWarning: [
+    "Orca or the operating system may intercept this shortcut. Global conflicts cannot be reliably detected.",
+    "此键位可能被 Orca 或操作系统优先处理；无法可靠检测全局冲突。",
+  ],
+  keyFormatHelp: [
+    "Mod means Ctrl on Windows/Linux and Cmd on macOS. Ctrl is also accepted. Changes apply to all open Python editors after saving; recording saves the captured binding immediately.",
+    "Mod 在 Windows/Linux 表示 Ctrl，在 macOS 表示 Cmd，也接受 Ctrl 写法。保存后所有已打开的 Python 编辑器立即生效；录制完成会立即保存该键位。",
+  ],
+  editorActions: ["Editor actions", "编辑器操作"],
+  openPythonFirst: ["Open a Python file first.", "先打开一个 Python 文件。"],
+  noLanguageService: [
+    "No language service. Install or configure basedpyright / Pyright in the sidebar.",
+    "无语言服务，请在侧边栏安装或配置 basedpyright / Pyright。",
+  ],
+  connectFile: ["Connect / choose file", "连接/选择文件"],
+  commandSent: [
+    "Sent to Python editor: {action}",
+    "已发送到 Python 编辑器：{action}",
+  ],
   pluginName: ["Python Editor", "Python 编辑器"],
   allClear: ["All clear", "一切就绪"],
   detectServer: ["Detect language server again", "重新检测语言服务"],
@@ -163,7 +219,7 @@ const messages = {
   autoDetect: ["Leave blank to auto-detect", "留空自动探测"],
   featureSwitches: ["Features", "功能开关"],
   semanticHighlighting: ["Semantic highlighting", "语义高亮"],
-  inlayHints: ["Inlay hints", "Inlay hints"],
+  inlayHints: ["Type inference", "类型推断"],
   diagnosticSwitch: ["Diagnostics", "诊断"],
   completionSwitch: ["Completion", "补全"],
   memory: ["Memory", "内存"],
@@ -316,8 +372,8 @@ const messages = {
     "请选择 .py、.pyi 或 .pyw 文件。",
   ],
   notConnected: [
-    "The editor is disconnected. Use Reconnect to try again.",
-    "编辑器尚未连接，请点击重新连接。",
+    "The editor is disconnected. Right-click and choose Connect / choose file.",
+    "编辑器尚未连接，请右键选择「连接/选择文件」。",
   ],
   noPyright: [
     "pyright-langserver was not found. Install Pyright locally and add it to PATH, or set PYRIGHT_LANGSERVER to its executable. No dependencies are downloaded automatically.",
@@ -379,6 +435,13 @@ const messages = {
   ],
 } as const;
 export type MessageKey = keyof typeof messages;
+export type UiLanguage = "auto" | "en" | "zh-CN";
+export function isUiLanguage(value: unknown): value is UiLanguage {
+  return value === "auto" || value === "en" || value === "zh-CN";
+}
+export function resolveUiLocale(language: UiLanguage, hostLocale?: string): string {
+  return language === "auto" ? hostLocale || "en" : language;
+}
 export function isChinese(locale?: string): boolean {
   return /^zh(?:-|$)/i.test(locale || "");
 }

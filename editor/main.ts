@@ -5,6 +5,7 @@ import {
   StateEffect,
   StateField,
   Text,
+  Prec,
 } from "@codemirror/state";
 import {
   EditorView,
@@ -32,6 +33,14 @@ import type { Typography } from "../src/typography";
 import { start } from "./sync";
 import { isChinese } from "../src/i18n";
 import { largeDocument } from "../src/limits";
+import { shortcutKeymap } from "./shortcuts";
+import { browserPlatform, parseKeybinding } from "../src/keybindings";
+import { recordShortcut } from "./recording";
+import {
+  actionUnavailable,
+  isEditorAction,
+  type ActionState,
+} from "../src/editorActions";
 import {
   theme,
   typography,
@@ -51,7 +60,7 @@ import {
   loadPanel,
   paged,
   form,
-  toolbar,
+  editorActions,
   panelIs,
 } from "./ui";
 
@@ -79,6 +88,7 @@ const call = (input: Request, signal?: AbortSignal) => {
     JSON.parse(
       JSON.stringify({
         ...input,
+        editorState: actionState(),
         locale: orca.locale,
         metrics: memory
           ? {
@@ -103,6 +113,11 @@ let large = false;
 let settings: Settings = { ...defaults };
 let refreshLspLayers: () => Promise<void> = async () => {};
 let problemSummary: ProblemSummary = { items: [], total: 0, truncated: false };
+const actionKeys = new Compartment();
+let contextActions: ReturnType<typeof editorActions> | undefined;
+let recording: { token: string; dispose: () => void } | undefined;
+let languageService: boolean | undefined;
+let formatter: boolean | undefined;
 const renameLock = new Compartment();
 let lockToken = "";
 let lockTimer: ReturnType<typeof setTimeout>;
@@ -141,6 +156,25 @@ const lineEndings = new Compartment();
 const bufferText = () => (bom ? "\uFEFF" : "") + view.state.sliceDoc();
 const isLarge = () =>
   large || view.state.doc.length > 1_000_000 || view.state.doc.lines > 5000;
+function actionState(): ActionState {
+  return {
+    connected: !!file,
+    readOnly: session.readOnly || !!lockToken,
+    large: isLarge(),
+    languageService,
+    formatter,
+  };
+}
+function moveContextCursor(x: number, y: number) {
+  const pos = view.posAtCoords({ x, y });
+  if (
+    pos !== null &&
+    !view.state.selection.ranges.some(
+      (range) => pos >= range.from && pos <= range.to,
+    )
+  )
+    view.dispatch({ selection: { anchor: pos } });
+}
 const at = (pos: number): Position => {
   const l = view.state.doc.lineAt(pos);
   return { line: l.number - 1, character: pos - l.from };
@@ -341,14 +375,16 @@ const view = new EditorView({
       typography.of([]),
       EditorState.readOnly.of(session.readOnly),
       EditorView.editable.of(!session.readOnly),
+      Prec.highest(
+        actionKeys.of(
+          shortcutKeymap(
+            settings.keybindings,
+            (action) => run(() => actions[action]()),
+            browserPlatform(),
+          ),
+        ),
+      ),
       keymap.of([
-        {
-          key: "Alt-Enter",
-          run: () => {
-            run(codeActions);
-            return true;
-          },
-        },
         {
           key: "Mod-.",
           run: () => {
@@ -372,45 +408,15 @@ const view = new EditorView({
             return false;
           },
         },
-        {
-          key: "F12",
-          run: () => {
-            run(() => definitions());
-            return true;
-          },
-        },
-        {
-          key: "Shift-F12",
-          run: () => {
-            run(references);
-            return true;
-          },
-        },
-        {
-          key: "F2",
-          run: () => {
-            run(rename);
-            return true;
-          },
-        },
-        {
-          key: "Mod-Shift-o",
-          run: () => {
-            run(outline);
-            return true;
-          },
-        },
-        {
-          key: "Mod-Alt-f",
-          run: () => {
-            run(format);
-            return true;
-          },
-        },
         indentWithTab,
       ]),
       EditorView.domEventHandlers({
         mousedown(e, v) {
+          if (e.button === 2) {
+            moveContextCursor(e.clientX, e.clientY);
+            e.preventDefault();
+            return true;
+          }
           if (e.button === 0 && (e.ctrlKey || e.metaKey)) {
             const pos = v.posAtCoords({ x: e.clientX, y: e.clientY });
             if (pos !== null) {
@@ -594,11 +600,6 @@ function showDiagnostics(rows: any[]) {
       })),
     ),
   );
-  el("diagnostics").classList.toggle("has-problems", !!diagnosticRows.length);
-  el("diagnostics").setAttribute(
-    "aria-label",
-    tr("diagnostics") + " (" + diagnosticRows.length + ")",
-  );
   if (panelIs(tr("diagnostics"))) drawProblems();
 }
 orca.plugin.on("python.diagnostics", (d) => {
@@ -611,15 +612,30 @@ orca.plugin.on("python.diagnostics", (d) => {
     view.dispatch({ effects: refreshDecorations.of(null) });
   }
 });
-orca.plugin.on("python.languageServer", () => {
+orca.plugin.on("python.languageServer", (service) => {
+  languageService = !!service.executable;
   if (file) view.dispatch({ effects: refreshDecorations.of(null) });
+});
+orca.plugin.on("python.tools", (tools) => {
+  languageService = tools.languageServer.installed;
+  formatter = tools.ruff.installed;
 });
 orca.plugin.on("python.problems", (summary) => {
   problemSummary = summary;
   if (panelIs(tr("diagnostics"))) drawProblems();
 });
 function applySettings(value: Settings) {
-  settings = normalizeSettings(value);
+  settings = normalizeSettings(value, browserPlatform());
+  view.dispatch({
+    effects: actionKeys.reconfigure(
+      shortcutKeymap(
+        settings.keybindings,
+        (action) => run(() => actions[action]()),
+        browserPlatform(),
+      ),
+    ),
+  });
+  contextActions?.refresh();
   if (!settings.completion) closeCompletion(view);
   view.dispatch({ effects: refreshDecorations.of(null) });
   if (!settings.diagnostics) showDiagnostics([]);
@@ -1011,6 +1027,8 @@ function connect(path?: string): Promise<void> {
       return;
     }
     file = reply.path;
+    languageService = reply.actionSupport?.languageService;
+    formatter = reply.actionSupport?.formatter;
     applySettings(reply.settings || settings);
     version = reply.version;
     const name = file.replace(/\\/g, "/").split("/").pop();
@@ -1025,7 +1043,7 @@ function connect(path?: string): Promise<void> {
   });
   return connecting;
 }
-toolbar({
+const actions = {
   connect,
   definition: () => definitions(),
   references,
@@ -1034,14 +1052,81 @@ toolbar({
   rename,
   format,
   codeActions,
+};
+contextActions = editorActions({
+  actions,
+  editor: view.dom,
+  focus: () => view.focus(),
+  moveCursor: moveContextCursor,
+  connected: () => !!file,
+  unavailable: (action) => actionUnavailable(action, actionState()),
+  shortcut: (action) =>
+    parseKeybinding(settings.keybindings[action], browserPlatform())!.label,
 });
+orca.plugin.on("python.command", (command) => {
+  if (command.action === "recordKey") {
+    recording?.dispose();
+    contextActions?.close();
+    recording = {
+      token: command.token,
+      ...recordShortcut(
+        view.dom,
+        () => view.focus(),
+        async (binding) => {
+          const reply = await call({
+            action: "recordedShortcut",
+            token: command.token,
+            binding,
+          });
+          recording = undefined;
+          if (reply.error) status(reply.error, true);
+          else status(tr("recordSaved"));
+        },
+        () => {
+          recording = undefined;
+          return call({
+            action: "cancelShortcutRecording",
+            token: command.token,
+          });
+        },
+      ),
+    };
+    return;
+  }
+  if (command.action === "cancelRecord") {
+    if (recording?.token === command.token) {
+      recording.dispose();
+      recording = undefined;
+    }
+    return;
+  }
+  const { action } = command;
+  if (!isEditorAction(action)) return;
+  contextActions?.close();
+  const reason = actionUnavailable(action, actionState());
+  if (reason) {
+    status(tr(reason), true);
+    return;
+  }
+  view.focus();
+  run(actions[action]);
+});
+function focused() {
+  run(async () => {
+    const reply = await call({ action: "editorFocus" });
+    if (file && !reply.bound) await connect(file);
+  });
+}
+view.dom.addEventListener("focusin", focused);
 window.addEventListener("focus", () => {
+  focused();
   if (file)
     run(async () => consumeReveal((await call({ action: "reveal" })).reveal));
 });
 window.addEventListener(
   "pagehide",
   () => {
+    recording?.dispose();
     clearTimeout(syncTimer);
     clearTimeout(signatureTimer);
     clearTimeout(lockTimer);

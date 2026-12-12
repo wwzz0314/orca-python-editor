@@ -24,6 +24,21 @@ import {
 } from "./settings";
 import { filterCodeActions, actionCommand } from "./codeActions";
 import { ToolManager } from "./tools";
+import {
+  normalizeKeybindings,
+  parseKeybinding,
+  keybindingErrors,
+  shortcutActions,
+  type ShortcutAction,
+} from "./keybindings";
+import {
+  editorActionItems,
+  isEditorAction,
+  actionUnavailable,
+  type ActionState,
+  type EditorAction,
+  type EditorActionsState,
+} from "./editorActions";
 let toolManager: ToolManager | undefined;
 type Binding = {
   path: string;
@@ -128,12 +143,87 @@ async function matching(root: string, text: string): Promise<string[]> {
 }
 export default function activate(orca: OrcaWorkerApi) {
   let settings: Settings = { ...defaults };
+  let keybindingWarnings: ShortcutAction[] = [];
+  let recording:
+    | {
+        frame: string;
+        panel: string;
+        target: ShortcutAction;
+        token: string;
+        locale: string;
+      }
+    | undefined;
+  function cancelRecording() {
+    if (!recording) return;
+    orca.panels.post(
+      "python.command",
+      { action: "cancelRecord", token: recording.token },
+      { panel: recording.frame },
+    );
+    orca.panels.post(
+      "python.keyRecording",
+      { target: recording.target, state: "cancelled" },
+      { panel: recording.panel },
+    );
+    recording = undefined;
+  }
+  const editors = new Map<string, ActionState>();
+  let activeEditor: string | undefined;
+  let editorLocale = "en";
+  let lastEditorState = "";
+  let cachedSupport:
+    { languageService: boolean; formatter: boolean } | undefined;
+  function actionSupport() {
+    if (cachedSupport) return cachedSupport;
+    let languageService = false,
+      formatter = false;
+    try {
+      languageService = !!(settings.pyrightPath || tools.findServer());
+    } catch {}
+    try {
+      formatter = !!(settings.ruffPath || tools.findFormatter());
+    } catch {}
+    return (cachedSupport = { languageService, formatter });
+  }
+  function editorState(): EditorActionsState {
+    const state = activeEditor && editors.get(activeEditor);
+    const support = state ? actionSupport() : {};
+    const unavailable: EditorActionsState["unavailable"] = {};
+    for (const { id } of editorActionItems) {
+      const reason = state
+        ? actionUnavailable(id, { ...state, ...support })
+        : "openPythonFirst";
+      if (reason) unavailable[id] = reason;
+    }
+    const file = activeEditor ? bindings.get(activeEditor)?.path : undefined;
+    return { active: !!state, ...(file ? { path: file } : {}), unavailable };
+  }
+  function postEditorState() {
+    const state = editorState(),
+      json = JSON.stringify(state);
+    if (json !== lastEditorState) {
+      lastEditorState = json;
+      orca.panels.post("python.editorActionsState", state);
+    }
+  }
+  function sendEditorCommand(action: EditorAction, locale = editorLocale) {
+    if (!activeEditor || !editors.has(activeEditor))
+      return t(locale, "openPythonFirst");
+    const reason = editorState().unavailable[action];
+    if (reason) return t(locale, reason);
+    orca.panels.post("python.command", { action }, { panel: activeEditor });
+    return t(locale, "commandSent", { action: t(locale, action) });
+  }
+  for (const { id } of editorActionItems)
+    orca.commands.register("python." + id, () => sendEditorCommand(id));
   const tools = new ToolManager((installation) => {
     orca.panels.post("python.installation", installation);
     if (installation.state !== "running")
       void tools
         .status(settings)
         .then((inventory) => {
+          cachedSupport = undefined;
+          postEditorState();
           orca.panels.post("python.tools", inventory);
           orca.panels.post("python.languageServer", languageServer());
         })
@@ -169,12 +259,18 @@ export default function activate(orca: OrcaWorkerApi) {
       ...(capability ? { codeActions: !!capability.codeActionProvider } : {}),
     };
   }
-  function configure(next: Settings) {
-    if (JSON.stringify(settings) === JSON.stringify(next)) return;
+  function configure(next: Settings, broadcastUnchanged = false) {
+    if (JSON.stringify(settings) === JSON.stringify(next)) {
+      // Saving recovered defaults still clears the warning in every open frame.
+      if (broadcastUnchanged)
+        orca.panels.post("python.settings", { settings, keybindingWarnings });
+      return;
+    }
     const restart =
       next.pyrightPath !== settings.pyrightPath ||
       next.diagnostics !== settings.diagnostics;
     settings = next;
+    cachedSupport = undefined;
     cancelBackground();
     actionMenus.clear();
     if (restart) clients.clear();
@@ -187,18 +283,33 @@ export default function activate(orca: OrcaWorkerApi) {
         queuedDiagnostics.set(key(b.path), { path: b.path, diagnostics: [] });
       queueProblems();
     }
-    orca.panels.post("python.settings", { settings });
+    orca.panels.post("python.settings", { settings, keybindingWarnings });
     orca.panels.post("python.languageServer", languageServer());
+    postEditorState();
   }
-  const settingsReady = orca.storage
-    .get("settings")
-    .then((value) => configure(normalizeSettings(value)));
+  const settingsReady = orca.storage.get("settings").then((value) => {
+    keybindingWarnings =
+      value && typeof value === "object"
+        ? normalizeKeybindings((value as any).keybindings, process.platform)
+            .recovered
+        : [];
+    configure(normalizeSettings(value, process.platform));
+  });
   void settingsReady.catch((error) => orca.log(String(error)));
   orca.storage.onDidChange((change) => {
     if (change.key === "settings")
       void orca.storage
         .get("settings")
-        .then((value) => configure(normalizeSettings(value)))
+        .then((value) => {
+          keybindingWarnings =
+            value && typeof value === "object"
+              ? normalizeKeybindings(
+                  (value as any).keybindings,
+                  process.platform,
+                ).recovered
+              : [];
+          configure(normalizeSettings(value, process.platform));
+        })
         .catch((error) => orca.log(String(error)));
   });
   function queueProblems() {
@@ -317,15 +428,139 @@ export default function activate(orca: OrcaWorkerApi) {
     const { action } = input,
       id = context.panel.id;
     const locale = typeof input.locale === "string" ? input.locale : "en";
+    const text = (name: Parameters<typeof t>[1]) => t(locale, name);
+    if (context.panel.surface === "editor") {
+      if (action === "close") {
+        if (recording?.frame === id) cancelRecording();
+        editors.delete(id);
+        if (activeEditor === id) activeEditor = [...editors.keys()].pop();
+      } else {
+        editors.set(id, {
+          connected: !!bindings.get(id),
+          readOnly: !!input.readOnly,
+          large: false,
+          ...input.editorState,
+        });
+        // Background diagnostics and decoration requests must not steal focus.
+        if (!activeEditor || action === "editorFocus" || action === "bind") {
+          activeEditor = id;
+          editorLocale = locale;
+          const current = editors.get(id)!;
+          editors.delete(id);
+          editors.set(id, current);
+        }
+      }
+      postEditorState();
+      if (action === "editorFocus")
+        return { ok: true, bound: bindings.has(id) };
+      if (action === "close" && !bindings.has(id)) return { ok: true };
+    }
+    if (action === "editorActionsState") return { editor: editorState() };
+    if (action === "recordShortcut") {
+      if (!shortcutActions.some((item) => item.id === input.target))
+        return { message: text("keyInvalid") };
+      if (!activeEditor || !editors.has(activeEditor))
+        return { message: text("recordNeedsEditor") };
+      cancelRecording();
+      const frame = activeEditor;
+      const binding = bindings.get(frame);
+      // Select the existing document tab before asking its guest to take keyboard focus.
+      if (binding)
+        await orca.host.call("editor.open", {
+          workspaceId: binding.workspaceId,
+          path: path.relative(binding.root, binding.path).replace(/\\/g, "/"),
+        });
+      recording = {
+        frame,
+        panel: id,
+        target: input.target,
+        token: randomUUID(),
+        locale,
+      };
+      orca.panels.post(
+        "python.command",
+        {
+          action: "recordKey",
+          target: recording.target,
+          token: recording.token,
+        },
+        { panel: recording.frame },
+      );
+      orca.panels.post(
+        "python.keyRecording",
+        { target: recording.target, state: "started" },
+        { panel: id },
+      );
+      return { recording: true, message: text("recordGuide") };
+    }
+    if (action === "recordedShortcut" || action === "cancelShortcutRecording") {
+      const current = recording;
+      if (
+        !current ||
+        context.panel.surface !== "editor" ||
+        current.frame !== id ||
+        current.token !== input.token
+      )
+        return { ok: false };
+      if (action === "cancelShortcutRecording") {
+        cancelRecording();
+        return { ok: true };
+      }
+      const parsed = parseKeybinding(input.binding, process.platform);
+      const keybindings = {
+        ...settings.keybindings,
+        [current.target]: parsed?.value || "",
+      };
+      const issue = keybindingErrors(keybindings, process.platform)[
+        current.target
+      ];
+      if (issue) {
+        const message = issue.conflict
+          ? t(current.locale, "keyDuplicate", {
+              action: t(current.locale, issue.conflict),
+            })
+          : t(current.locale, "keyInvalid");
+        orca.panels.post(
+          "python.keyRecording",
+          { target: current.target, state: "error", message },
+          { panel: current.panel },
+        );
+        recording = undefined;
+        return { error: message };
+      }
+      const next = { ...settings, keybindings };
+      await orca.storage.set("settings", next);
+      keybindingWarnings = [];
+      configure(next, true);
+      orca.panels.post(
+        "python.keyRecording",
+        {
+          target: current.target,
+          state: "saved",
+          binding: keybindings[current.target],
+        },
+        { panel: current.panel },
+      );
+      recording = undefined;
+      return { ok: true };
+    }
+    if (action === "editorCommand")
+      return {
+        message: isEditorAction(input.command)
+          ? sendEditorCommand(input.command, locale)
+          : text("failed"),
+      };
     if (input.metrics && typeof input.metrics.usedJSHeapSize === "number")
       frameMetrics.set(id, input.metrics);
-    const text = (name: Parameters<typeof t>[1]) => t(locale, name);
-    if (action === "toolsStatus")
+    if (action === "toolsStatus") {
+      cachedSupport = undefined;
+      postEditorState();
       return {
         tools: await tools.status(settings),
         installation: tools.state,
         languageServer: languageServer(),
       };
+    }
     if (action === "prepareInstall")
       return {
         plan: await tools.prepare(
@@ -342,12 +577,12 @@ export default function activate(orca: OrcaWorkerApi) {
       return { installation: tools.state };
     }
     if (action === "settingsGet")
-      return { settings, languageServer: languageServer() };
+      return { settings, languageServer: languageServer(), keybindingWarnings };
     if (action === "settingsSave" || action === "settingsReset") {
       if (applying) throw new Error(text("loading"));
       const value =
         action === "settingsReset" ? { ...defaults } : input.settings || {};
-      const errors = settingsErrors(value);
+      const errors = settingsErrors(value, process.platform);
       for (const k of ["pyrightPath", "ruffPath"] as const) {
         if (typeof value[k] !== "string") errors[k] = "settingsPath";
         else if (
@@ -357,15 +592,19 @@ export default function activate(orca: OrcaWorkerApi) {
           errors[k] = "settingsPath";
       }
       if (Object.keys(errors).length) return { errors };
-      const next = normalizeSettings({
-        ...value,
-        maxRoots: Number(value.maxRoots),
-        idleMinutes: Number(value.idleMinutes),
-      });
+      const next = normalizeSettings(
+        {
+          ...value,
+          maxRoots: Number(value.maxRoots),
+          idleMinutes: Number(value.idleMinutes),
+        },
+        process.platform,
+      );
       for (const k of ["pyrightPath", "ruffPath"] as const)
         if (next[k]) next[k] = path.resolve(next[k]);
       await orca.storage.set("settings", next);
-      configure(next);
+      keybindingWarnings = [];
+      configure(next, true);
       return { settings, languageServer: languageServer() };
     }
     if (action === "problems") return { summary: problems.summary() };
@@ -497,7 +736,13 @@ export default function activate(orca: OrcaWorkerApi) {
         version,
         readOnly: input.readOnly,
       });
+      if (editors.has(id)) {
+        editors.set(id, { ...editors.get(id)!, connected: true });
+        postEditorState();
+      }
       return {
+        actionSupport: actionSupport(),
+        keybindingWarnings,
         path: actual,
         workspaceId: ws.id,
         capabilities: client?.capabilities || {},

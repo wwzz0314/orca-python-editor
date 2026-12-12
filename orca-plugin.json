@@ -33,10 +33,51 @@
       {
         "title": "Python Editor",
         "entry": "editor/index.html",
-        "extensions": [".py", ".pyi", ".pyw"],
+        "extensions": [
+          ".py",
+          ".pyi",
+          ".pyw"
+        ],
         "frame": "isolated",
         "id": "python",
         "priority": "default"
+      }
+    ],
+    "commands": [
+      {
+        "id": "python.format",
+        "title": "Format document / 格式化文档",
+        "when": "workspace"
+      },
+      {
+        "id": "python.rename",
+        "title": "Rename / 重命名",
+        "when": "workspace"
+      },
+      {
+        "id": "python.definition",
+        "title": "Go to definition / 转到定义",
+        "when": "workspace"
+      },
+      {
+        "id": "python.references",
+        "title": "References / 引用",
+        "when": "workspace"
+      },
+      {
+        "id": "python.codeActions",
+        "title": "Code actions / 代码操作",
+        "when": "workspace"
+      },
+      {
+        "id": "python.outline",
+        "title": "Outline / 大纲",
+        "when": "workspace"
+      },
+      {
+        "id": "python.diagnostics",
+        "title": "Problems / 问题",
+        "when": "workspace"
       }
     ]
   },

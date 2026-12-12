@@ -1,7 +1,20 @@
 import { t, isChinese, type MessageKey } from "../src/i18n";
+import type { ShortcutAction } from "../src/keybindings";
+import {
+  editorActionItems,
+  menuPosition,
+  type EditorAction,
+} from "../src/editorActions";
 export const el = (id: string) => document.getElementById(id)!;
+let currentLocale: string | undefined;
+export const editorLocale = () => currentLocale ?? orca.locale;
+export function setEditorLocale(locale?: string) {
+  currentLocale = locale;
+  document.documentElement.lang = isChinese(editorLocale()) ? "zh-CN" : "en";
+  document.title = tr("editor");
+}
 export const tr = (key: MessageKey, values?: Record<string, string | number>) =>
-  t(orca.locale, key, values);
+  t(editorLocale(), key, values);
 const paths: Record<string, string> = {
   connect:
     "M20 7v5h-5 M4 17v-5h5 M6.1 6.1A8 8 0 0 1 19 9 M5 15a8 8 0 0 0 12.9 2.9",
@@ -221,74 +234,129 @@ export function form(
   box.append(f);
   return input;
 }
-export function toolbar(actions: Record<string, () => unknown>) {
-  document.documentElement.lang = isChinese(orca.locale) ? "zh-CN" : "en";
-  document.title = tr("editor");
-  el("toolbar").setAttribute("aria-label", tr("editor"));
-  const definitions = [
-    ["definition", "F12", "primary"],
-    ["references", "Shift+F12", "primary"],
-    ["outline", "Ctrl+Shift+O", "primary"],
-    ["diagnostics", "", "secondary"],
-    ["rename", "F2", "secondary"],
-    ["format", "Ctrl+Alt+F", "menu"],
-    ["codeActions", "Alt+Enter", "menu"],
-    ["connect", "", "menu"],
-  ];
-  for (const [name, key, group] of definitions) {
-    const label = tr(name as MessageKey);
-    const action = () => {
-      (el("more-menu") as HTMLDetailsElement).open = false;
-      return actions[name]();
-    };
-    if (group !== "menu") {
-      const button = iconButton(
-        name,
-        label + (key ? " (" + key + ")" : ""),
-        action,
-      );
-      button.id = name;
-      el(group + "-actions").append(button);
-    }
-    const item = document.createElement("button");
-    item.type = "button";
-    item.setAttribute("role", "menuitem");
-    if (group !== "menu") item.className = "overflow-" + group;
-    item.append(icon(name), document.createTextNode(label));
-    const shortcut = document.createElement("span");
-    shortcut.className = "shortcut";
-    shortcut.textContent = key;
-    item.append(shortcut);
-    item.onclick = () => run(action);
-    el("menu-items").append(item);
+export function editorActions(options: {
+  actions: Record<EditorAction | "connect", () => unknown>;
+  editor: HTMLElement;
+  focus: () => void;
+  moveCursor: (x: number, y: number) => void;
+  connected: () => boolean;
+  unavailable: (action: EditorAction) => MessageKey | undefined;
+  shortcut?: (action: ShortcutAction) => string;
+}) {
+  setEditorLocale(currentLocale);
+  const menu = document.createElement("div");
+  menu.id = "editor-context-menu";
+  menu.className = "editor-context-menu";
+  menu.role = "menu";
+  menu.setAttribute("aria-label", tr("editorActions"));
+  menu.hidden = true;
+  document.body.append(menu);
+  let anchor = { x: 0, y: 0 };
+  function close(restore = false) {
+    menu.hidden = true;
+    if (restore) options.focus();
   }
-  el("more").append(icon("more"));
-  el("more").title = tr("more");
-  el("more").setAttribute("aria-label", tr("more"));
-  document.addEventListener("pointerdown", (e) => {
-    if (!el("more-menu").contains(e.target as Node))
-      (el("more-menu") as HTMLDetailsElement).open = false;
-  });
-  el("more-menu").addEventListener("keydown", (e) => {
-    if (e.key === "Escape") {
-      (el("more-menu") as HTMLDetailsElement).open = false;
-      el("more").focus();
-      e.preventDefault();
+  function open(x: number, y: number) {
+    anchor = { x, y };
+    menu.replaceChildren();
+    const items: { id: EditorAction | "connect"; shortcut: string }[] =
+      editorActionItems.filter((item) => item.id !== "diagnostics");
+    if (!options.connected()) items.push({ id: "connect", shortcut: "" });
+    for (const { id, shortcut: defaultShortcut } of items) {
+      const shortcut =
+        id === "connect" || id === "diagnostics"
+          ? ""
+          : (options.shortcut?.(id) ?? defaultShortcut);
+      const reason = id === "connect" ? undefined : options.unavailable(id);
+      const button = document.createElement("button");
+      button.type = "button";
+      button.role = "menuitem";
+      button.dataset.action = id;
+      button.tabIndex = -1;
+      button.setAttribute("aria-disabled", String(!!reason));
+      const label = document.createElement("span");
+      label.textContent = tr(id === "connect" ? "connectFile" : id);
+      const key = document.createElement("kbd");
+      key.textContent = shortcut;
+      button.append(label, key);
+      if (reason) {
+        const detail = document.createElement("small");
+        detail.id = "action-reason-" + id;
+        detail.textContent = tr(reason);
+        button.title = tr(reason);
+        button.setAttribute("aria-describedby", detail.id);
+        button.append(detail);
+      }
+      button.onclick = () => {
+        if (reason) return;
+        close(true);
+        run(options.actions[id]);
+      };
+      menu.append(button);
     }
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-      const items = [
-        ...el("menu-items").querySelectorAll<HTMLButtonElement>("button"),
-      ].filter((b) => b.offsetHeight);
-      if (!items.length) return;
-      const current = items.indexOf(
-        document.activeElement as HTMLButtonElement,
-      );
-      items[
-        (current + (e.key === "ArrowDown" ? 1 : -1) + items.length) %
-          items.length
-      ].focus();
-      e.preventDefault();
+    menu.hidden = false;
+    const position = menuPosition(
+      x,
+      y,
+      menu.offsetWidth,
+      menu.offsetHeight,
+      innerWidth,
+      innerHeight,
+    );
+    menu.style.left = position.left + "px";
+    menu.style.top = position.top + "px";
+    menu.querySelector<HTMLButtonElement>("button")?.focus();
+  }
+  options.editor.addEventListener("contextmenu", (event) => {
+    event.preventDefault();
+    options.moveCursor(event.clientX, event.clientY);
+    open(event.clientX, event.clientY);
+  });
+  // Native keyboard context-menu entry, without changing the six action shortcuts.
+  options.editor.addEventListener("keydown", (event) => {
+    if (
+      event.key === "ContextMenu" ||
+      (event.shiftKey && event.key === "F10")
+    ) {
+      event.preventDefault();
+      const selection = document.getSelection();
+      const rect = selection?.rangeCount
+        ? selection.getRangeAt(0).getBoundingClientRect()
+        : undefined;
+      const fallback = options.editor.getBoundingClientRect();
+      open(rect?.x || fallback.x + 20, rect?.bottom || fallback.y + 20);
     }
   });
-  status(tr("connecting"));
+  menu.addEventListener("keydown", (event) => {
+    const items = [...menu.querySelectorAll<HTMLButtonElement>("button")];
+    const index = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (event.key === "Escape" || event.key === "Tab") close(true);
+    else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+      const next =
+        event.key === "Home"
+          ? 0
+          : event.key === "End"
+            ? items.length - 1
+            : (index + (event.key === "ArrowDown" ? 1 : -1) + items.length) %
+              items.length;
+      items[next]?.focus();
+    } else if (event.key === "Enter" || event.key === " ")
+      items[index]?.click();
+    else return;
+    event.preventDefault();
+    event.stopPropagation();
+  });
+  document.addEventListener("pointerdown", (event) => {
+    if (!menu.contains(event.target as Node)) close();
+  });
+  window.addEventListener("blur", () => close());
+  window.addEventListener("resize", () => close());
+  options.editor.addEventListener("scroll", () => close(), true);
+  return {
+    close,
+    refresh() {
+      menu.setAttribute("aria-label", tr("editorActions"));
+      if (!menu.hidden) open(anchor.x, anchor.y);
+    },
+  };
 }

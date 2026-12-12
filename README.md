@@ -36,7 +36,7 @@ Formatting launches one `ruff format --stdin-filename <absolute-file> -` process
 
 ## Navigation and editing
 
-| Action | Shortcut |
+| Action | Default shortcut |
 | --- | --- |
 | Go to definition, including another file | Ctrl+Click / Cmd+Click, F12 |
 | Show documentation | Hover over a symbol |
@@ -46,11 +46,17 @@ Formatting launches one `ruff format --stdin-filename <absolute-file> -` process
 | Preview and apply rename to disk | F2 |
 | Parameter hints | Ctrl+Shift+Space, or type `(` / `,` |
 | Quick fixes / code actions | Alt+Enter or Ctrl/Cmd+. |
-| Format document with Ruff | Ctrl+Alt+F |
+| Format document with Ruff | Ctrl+Alt+F / Cmd+Alt+F |
 | Search | Ctrl+F / Cmd+F |
 | Save | Orca's normal Save command |
 
-The toolbar provides icon buttons with tooltips. Less frequent actions, including reconnect and format, live in the More menu. Narrow editors move toolbar actions into that menu. Click a reference, outline or problem row to navigate.
+The editor has no persistent top toolbar. Right-click inside the code for definition, references, outline, rename, formatting and code actions; each item shows its current shortcut and explains why it is disabled. If disconnected, choose **Connect / choose file** in this menu. Arrow keys navigate, Enter runs an available item, and Escape returns focus to the editor. Menus stay within the viewport. Click a reference, outline or problem row to navigate.
+
+Orca's command palette also provides seven workspace commands: Format document, Rename, Go to definition, References, Code actions, Outline and Problems. They target the most recently active Python editor and explain when no editor is open. Titles are static English/Chinese strings. The plugin contributes no global keybindings or status bar item.
+
+Customize the six editor actions in **Settings → Shortcuts / 设置 → 快捷键**, the collapsed group at the bottom of Settings. Enter a chord such as `Mod+Shift+K`; `Mod` means Ctrl on Windows/Linux and Cmd on macOS, and explicit `Ctrl+` is accepted. Invalid, empty, modifier-only and duplicate plugin bindings show inline errors and prevent saving. Invalid or legacy stored bindings recover their defaults with a visible explanation. Save broadcasts the settings to every open Python editor and immediately rebuilds its CodeMirror keymap, preserving its document and selection.
+
+Each action has **Record** and **Restore default** controls. With a Python editor open, Record opens a small overlay there: press the desired chord, or Escape to cancel. The captured key is consumed before editor actions or text input, validated, saved and reflected in the settings and right-click menu. If keyboard focus stays in the sidebar, click the editor overlay first. Recording requires an open editor; text entry always works. Orca and the operating system can intercept global shortcuts such as Mod+W or Mod+Shift+P; potential conflicts warn without blocking a valid binding. The command palette intentionally displays no shortcut hint, since these bindings belong to the editor.
 
 Cross-file definitions open the target in its local workspace, place the caret at the symbol and scroll it into view. Targets must belong to an imported local Orca workspace. If the host cannot identify the current file, choose from matching candidates or enter an absolute Python file path. Save a new file before connecting it.
 
@@ -62,9 +68,9 @@ Code actions use the cursor or selection and cached diagnostics. Their popover l
 
 Semantic colors use the server's own token legend with the existing light/dark syntax palette; type and argument widgets use Orca's muted foreground. Changes debounce for 250 ms, with stale results discarded and superseded LSP requests cancelled. Inlay hints show inferred variable/return types and `param=` labels. Neither feature modifies the source. Turning a feature off clears its decorations immediately; large documents skip both requests.
 
-Problems summarizes Pyright diagnostics from analyzed files across active roots, ordered by severity and showing relative paths. It is available in the toolbar and the Python Editor side panel. Selecting a row opens the target and reveals its location. Inline diagnostics remain. Summary and inline events are coalesced, bounded below the host's payload limit and sent at most every 750 ms. Pyright analyzes open files, so Problems is not a full workspace scan.
+Problems summarizes Pyright diagnostics from analyzed files across active roots, ordered by severity and showing relative paths. It is available through the command palette and the Python Editor side panel. Selecting a row opens the target and reveals its location. Inline diagnostics remain. Summary and inline events are coalesced, bounded below the host's payload limit and sent at most every 750 ms. Pyright analyzes open files, so Problems is not a full workspace scan.
 
-The sidebar uses Orca's native components and theme tokens. Its header keeps the plugin title and refresh action. Each service retains an Installed badge and version beside its local actions. Problems, Settings and Shortcuts have separate tabs. The first load opens Problems when diagnostics exist, otherwise Settings; subsequent refreshes keep the selected tab. Problems counts the received errors, warnings and informational items, retains clickable file locations, and explains bounded summaries. Settings combines language services and Ruff in **Basic services / 基础服务**, with an independent path override disclosure for each service, followed by feature switches and memory; it tracks unsaved edits, shows save confirmation briefly, and displays validation errors inline. Navigation and editing shortcuts are grouped in the last tab. All panel labels follow Orca's English/Chinese locale.
+The sidebar uses Orca's native components and theme tokens. Its header keeps the plugin title and refresh action. Each service retains an Installed badge and version beside its local actions. The panel has exactly two tabs: Problems and Settings. The first load opens Problems when diagnostics exist, otherwise Settings; subsequent refreshes keep the selected tab. Problems counts the received errors, warnings and informational items, retains clickable file locations, and explains bounded summaries. Settings combines language services and Ruff in **Basic services / 基础服务**, with an independent path override disclosure for each service, followed by feature switches and memory; it tracks unsaved edits, shows save confirmation briefly, and displays validation errors inline. The final, initially collapsed Shortcuts group contains the current bindings, recording and per-action restore controls. There are no sidebar action buttons. All panel labels follow Orca's English/Chinese locale.
 
 ## Memory on 8 GB machines
 

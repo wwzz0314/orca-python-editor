@@ -369,8 +369,8 @@ test("settings keep dirty edits across refresh, validate inline, reset, and loca
       rendered.valueOf({ type: "Input", label: "Idle exit minutes (1–60)" }),
       "3",
     );
-    await rendered.select({ type: "Tabs" }, "shortcuts");
-    assert.ok(rendered.find({ type: "KeyValue", text: /Ctrl\+Shift\+Space/ }));
+    await rendered.toggle({ label: "Shortcuts" });
+    assert.ok(rendered.find({ type: "Text", text: /Ctrl\+Shift\+Space/ }));
     assert.deepEqual(rendered.errors, []);
     assert.deepEqual(rendered.warnings, []);
   } finally {
@@ -379,8 +379,8 @@ test("settings keep dirty edits across refresh, validate inline, reset, and loca
   const chinese = await mount(panel, { host: uiHost([]), locale: "zh-CN" });
   try {
     assert.ok(chinese.find({ label: "更新 basedpyright" }));
-    await chinese.select({ type: "Tabs" }, "shortcuts");
-    assert.ok(chinese.find({ type: "KeyValue", text: /转到定义/ }));
+    await chinese.toggle({ label: "快捷键" });
+    assert.ok(chinese.find({ type: "Input", label: "转到定义快捷键" }));
     assert.deepEqual(chinese.errors, []);
     assert.deepEqual(chinese.warnings, []);
   } finally {

@@ -20,7 +20,6 @@ import {
   Collapsible,
   Toolbar,
   Callout,
-  KeyValue,
   CodeView,
   Spinner,
   Box,
@@ -32,7 +31,17 @@ import {
   type PanelContext,
   type Tone,
 } from "orca";
-import { t, type MessageKey } from "./i18n";
+import { t, resolveUiLocale, isUiLanguage, type MessageKey } from "./i18n";
+import {
+  shortcutActions,
+  defaultKeybindings,
+  keybindingErrors,
+  browserPlatform,
+  possibleGlobalConflict,
+  parseKeybinding,
+  type ShortcutAction,
+} from "./keybindings";
+import type { EditorActionsState } from "./editorActions";
 import type { Problem, ProblemSummary } from "./problems";
 import {
   defaults,
@@ -79,6 +88,11 @@ const server = atom<Service>({
 const summary = atom<ProblemSummary>({ items: [], total: 0, truncated: false });
 const limit = atom(150);
 const error = atom("");
+const editor = atom<EditorActionsState>({ active: false, unavailable: {} });
+const keyMessages = atom<Partial<Record<ShortcutAction, string>>>({});
+const recordingTarget = atom<ShortcutAction | null>(null);
+const keybindingWarnings = atom<ShortcutAction[]>([]);
+const shortcutsOpen = atom(false);
 const tools = atom<ToolInventory | null>(null);
 const plan = atom<InstallPlan | null>(null);
 const installation = atom<Installation | null>(null);
@@ -87,12 +101,11 @@ let generation = 0,
   statusGeneration = 0;
 let savedTimer: ReturnType<typeof setTimeout> | undefined;
 let signal: AbortSignal | undefined;
+const panelLocale = () => resolveUiLocale(read(draft).uiLanguage, env.locale);
 const tr = (key: MessageKey, values: Record<string, string | number> = {}) =>
-  t(env.locale, key, values);
+  t(panelLocale(), key, values);
 const isDirty = () =>
-  (Object.keys(read(draft)) as (keyof Draft)[]).some(
-    (key) => read(draft)[key] !== read(baseline)[key],
-  );
+  JSON.stringify(read(draft)) !== JSON.stringify(read(baseline));
 
 function change<K extends keyof Draft>(key: K, value: Draft[K]) {
   clearTimeout(savedTimer);
@@ -101,12 +114,20 @@ function change<K extends keyof Draft>(key: K, value: Draft[K]) {
   set(validation, { ...read(validation), [key]: undefined });
 }
 function applySettings(value: Settings) {
-  const next = asDraft(normalizeSettings(value));
+  const next = asDraft(normalizeSettings(value, browserPlatform()));
   set(draft, next);
   set(baseline, next);
 }
 async function save(reset = false) {
   if (read(saving)) return;
+  const keyErrors = keybindingErrors(
+    read(draft).keybindings,
+    browserPlatform(),
+  );
+  if (!reset && Object.keys(keyErrors).length) {
+    set(validation, { ...read(validation), keybindings: keyErrors });
+    return;
+  }
   clearTimeout(savedTimer);
   set(saving, true);
   set(saved, false);
@@ -120,6 +141,7 @@ async function save(reset = false) {
     set(validation, result.errors || {});
     if (result.settings) {
       applySettings(result.settings);
+      set(keybindingWarnings, result.keybindingWarnings || []);
       set(saved, true);
       savedTimer = setTimeout(() => {
         if (!signal?.aborted) set(saved, false);
@@ -250,6 +272,43 @@ async function cancelInstallation() {
 export function setup(ctx: PanelContext) {
   signal = ctx.signal;
   ctx.subscriptions.push(
+    plugin.on("python.editorActionsState", (value) => set(editor, value)),
+    plugin.on("python.settings", (value) => {
+      if (!isDirty()) applySettings(value.settings);
+      set(keybindingWarnings, value.keybindingWarnings || []);
+    }),
+    plugin.on("python.keyRecording", (value) => {
+      set(recordingTarget, value.state === "started" ? value.target : null);
+      set(keyMessages, {
+        ...read(keyMessages),
+        [value.target]:
+          value.message ||
+          tr(
+            value.state === "started"
+              ? "recordGuide"
+              : value.state === "saved"
+                ? "recordSaved"
+                : "recordCancelled",
+          ),
+      });
+      if (value.state === "saved" && value.binding) {
+        set(draft, {
+          ...read(draft),
+          keybindings: {
+            ...read(draft).keybindings,
+            [value.target]: value.binding,
+          },
+        });
+        set(baseline, {
+          ...read(baseline),
+          keybindings: {
+            ...read(baseline).keybindings,
+            [value.target]: value.binding,
+          },
+        });
+        set(validation, { ...read(validation), keybindings: undefined });
+      }
+    }),
     plugin.on("python.problems", (value) => {
       generation++;
       set(summary, value);
@@ -269,12 +328,145 @@ export function setup(ctx: PanelContext) {
     .request("python.request", { action: "settingsGet", locale: env.locale })
     .then((result) => {
       applySettings(normalizeSettings(result.settings));
+      set(keybindingWarnings, result.keybindingWarnings || []);
       if (result.languageServer) set(server, result.languageServer);
     })
     .catch((e: any) => set(error, e.message))
     .finally(() => set(saving, false));
   void refresh();
+  void plugin
+    .request("python.request", {
+      action: "editorActionsState",
+      locale: env.locale,
+    })
+    .then((result) => {
+      if (result.editor) set(editor, result.editor);
+    })
+    .catch((e: any) => set(error, e.message));
   return () => clearTimeout(savedTimer);
+}
+
+function ShortcutSettings() {
+  const bindings = read(draft).keybindings;
+  const issues = keybindingErrors(bindings, browserPlatform());
+  const update = (target: ShortcutAction, value: string) => {
+    change("keybindings", { ...read(draft).keybindings, [target]: value });
+    set(keyMessages, { ...read(keyMessages), [target]: "" });
+  };
+  const record = async (target: ShortcutAction) => {
+    try {
+      const result = await plugin.request("python.request", {
+        action: "recordShortcut",
+        target,
+        locale: env.locale,
+      });
+      if (result.recording) set(recordingTarget, target);
+      set(keyMessages, {
+        ...read(keyMessages),
+        [target]: result.message || "",
+      });
+    } catch (e: any) {
+      set(keyMessages, { ...read(keyMessages), [target]: e.message });
+    }
+  };
+  return (
+    <Collapsible
+      title={tr("shortcuts")}
+      open={read(shortcutsOpen)}
+      onChange={(value) => set(shortcutsOpen, value)}
+    >
+      <Stack gap="sm">
+        <Text muted size="sm">
+          {tr("keyFormatHelp")}
+        </Text>
+        <Text muted size="xs">
+          {tr("keyGlobalWarning")}
+        </Text>
+        {read(keybindingWarnings).length > 0 && (
+          <Callout
+            tone="warning"
+            title={tr("keyRecovered", {
+              actions: read(keybindingWarnings)
+                .map((id) => tr(id))
+                .join(", "),
+            })}
+          />
+        )}
+        {!read(editor).active && (
+          <Text muted size="sm">
+            {tr("recordNeedsEditor")}
+          </Text>
+        )}
+        {shortcutActions.map(({ id }) => {
+          const issue = issues[id];
+          const message = issue
+            ? issue.conflict
+              ? tr("keyDuplicate", { action: tr(issue.conflict) })
+              : tr("keyInvalid")
+            : undefined;
+          return (
+            <Stack key={id} gap="xs">
+              <Row gap="sm" align="end" wrap>
+                <Box grow minWidth={160}>
+                  <Field label={tr(id)} error={message}>
+                    <Input
+                      label={tr("shortcutBinding", { action: tr(id) })}
+                      labelHidden
+                      value={bindings[id]}
+                      invalid={!!issue}
+                      onChange={(value) => update(id, value)}
+                    />
+                  </Field>
+                </Box>
+                <Button
+                  tooltip={tr(
+                    !read(editor).active
+                      ? "recordNeedsEditor"
+                      : "recordShortcut",
+                    { action: tr(id) },
+                  )}
+                  size="sm"
+                  variant="ghost"
+                  disabled={!read(editor).active || read(saving)}
+                  onPress={() => record(id)}
+                >
+                  {tr("record")}
+                </Button>
+                <Button
+                  tooltip={tr("resetShortcut", { action: tr(id) })}
+                  size="sm"
+                  variant="ghost"
+                  onPress={() => update(id, defaultKeybindings[id])}
+                >
+                  {tr("restoreDefault")}
+                </Button>
+              </Row>
+              <Text muted size="xs">
+                {parseKeybinding(bindings[id], browserPlatform())?.label || "—"}
+              </Text>
+              {possibleGlobalConflict(bindings[id], browserPlatform()) && (
+                <Text tone="warning" size="xs">
+                  {tr("keyGlobalWarning")}
+                </Text>
+              )}
+              {read(keyMessages)[id] && (
+                <Text size="sm">{read(keyMessages)[id]}</Text>
+              )}
+              {read(recordingTarget) === id && (
+                <Text tone="accent" size="sm">
+                  {tr("recordGuide")}
+                </Text>
+              )}
+            </Stack>
+          );
+        })}
+        <Text muted size="xs">
+          {tr("completionSwitch")}: {tr("completionKeys")} · {tr("signature")}:{" "}
+          {tr("signatureKeys")}
+        </Text>
+      </Stack>
+    </Collapsible>
+  );
 }
 
 function Feature({
@@ -549,6 +741,22 @@ export default function Panel() {
           onPress={refresh}
         />
       </Row>
+      <Stack gap="xs">
+        <Select
+          label={tr("interfaceLanguage")}
+          value={d.uiLanguage}
+          options={[
+            { value: "auto", label: tr("followOrca") },
+            { value: "zh-CN", label: tr("languageChinese") },
+            { value: "en", label: tr("languageEnglish") },
+          ]}
+          disabled={busy}
+          onChange={(value) => {
+            if (isUiLanguage(value)) change("uiLanguage", value);
+          }}
+        />
+        <Text muted size="xs">{tr("interfaceLanguageHint")}</Text>
+      </Stack>
       <Separator />
       {read(error) && (
         <Callout tone="danger" title={tr("failed")} icon="error">
@@ -661,6 +869,16 @@ export default function Panel() {
         </Tab>
         <Tab value="settings" label={tr("settings")} icon="settings">
           <Stack gap="md">
+            {read(keybindingWarnings).length > 0 && (
+              <Callout
+                tone="warning"
+                title={tr("keyRecovered", {
+                  actions: read(keybindingWarnings)
+                    .map((id) => tr(id))
+                    .join(", "),
+                })}
+              />
+            )}
             <InstallationStatus />
             <Card title={tr("basicServices")}>
               <Stack gap="md">
@@ -769,6 +987,9 @@ export default function Panel() {
                 </Text>
               </Stack>
             </Card>
+            <Card>
+              <ShortcutSettings />
+            </Card>
             {hasErrors && (
               <Callout tone="danger" title={tr("settingsInvalid")} icon="error">
                 <Text size="sm">{tr("settingsInvalidHint")}</Text>
@@ -780,7 +1001,12 @@ export default function Panel() {
                   tone="accent"
                   icon="check"
                   size="sm"
-                  disabled={busy}
+                  disabled={
+                    busy ||
+                    Object.keys(
+                      keybindingErrors(d.keybindings, browserPlatform()),
+                    ).length > 0
+                  }
                   onPress={() => save()}
                 >
                   {tr("saveSettings")}
@@ -810,60 +1036,6 @@ export default function Panel() {
             </Stack>
             <Text muted size="xs">
               {tr("installExplicit")}
-            </Text>
-          </Stack>
-        </Tab>
-        <Tab value="shortcuts" label={tr("shortcuts")} icon="book">
-          <Stack gap="md">
-            <Card title={tr("navigationKeys")}>
-              <KeyValue
-                items={[
-                  {
-                    label: tr("definition"),
-                    value: tr("definitionKeys"),
-                    code: true,
-                  },
-                  {
-                    label: tr("references"),
-                    value: tr("referencesKeys"),
-                    code: true,
-                  },
-                  {
-                    label: tr("outline"),
-                    value: tr("outlineKeys"),
-                    code: true,
-                  },
-                ]}
-              />
-            </Card>
-            <Card title={tr("editingKeys")}>
-              <KeyValue
-                items={[
-                  { label: tr("rename"), value: tr("renameKeys"), code: true },
-                  {
-                    label: tr("codeActions"),
-                    value: tr("actionsKeys"),
-                    code: true,
-                  },
-                  { label: tr("format"), value: tr("formatKeys"), code: true },
-                  {
-                    label: tr("completionSwitch"),
-                    value: tr("completionKeys"),
-                    code: true,
-                  },
-                  {
-                    label: tr("signature"),
-                    value: tr("signatureKeys"),
-                    code: true,
-                  },
-                ]}
-              />
-            </Card>
-            <Text muted size="sm">
-              {tr("panelOpen")}
-            </Text>
-            <Text muted size="sm">
-              {tr("panelLimits")}
             </Text>
           </Stack>
         </Tab>
