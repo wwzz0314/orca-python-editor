@@ -7,8 +7,14 @@ A local Python editor with basedpyright/Pyright navigation, hover, completion, c
 ## Requirements and installation
 
 - Desktop Orca 1.4.285 or later, with plugins enabled.
-- A local workspace and a local language server. **basedpyright is required for semantic highlighting and inlay hints**; standard Pyright provides the core features. Install either yourself, for example `uv tool install basedpyright`; the plugin never downloads runtime dependencies.
-- Put the server on `PATH`, set `BASEDPYRIGHT_LANGSERVER` / `PYRIGHT_LANGSERVER`, or save an executable path in the Python Editor side panel.
+- A local workspace and a local language server. **basedpyright is required for semantic highlighting and inlay hints**; standard Pyright provides the core features. In the Python Editor sidebar, choose **Settings → Install basedpyright**. Review the exact command, then choose **Confirm and install**. Nothing is downloaded on startup or detection.
+- The language service card shows the installed name, version, executable path and status. **Update basedpyright** previews an upgrade command; **Detect again** refreshes tool versions and server capabilities. Manual installation (`uv tool install basedpyright`), `PATH` and `BASEDPYRIGHT_LANGSERVER` / `PYRIGHT_LANGSERVER` remain supported. Manual path overrides are in the initially collapsed **Path override** inside each service and take priority after Save.
+
+The installer prefers `uv tool install basedpyright` / `uv tool install ruff`. Without uv it uses `python -m pip install --user <tool>` when pip is available; basedpyright can additionally fall back to `npm install --global basedpyright`. Updates use uv's or pip's `--upgrade`, or npm's global install. Every command is shown before a second confirmation, including upgrades. Only the two named packages are accepted; callers cannot supply commands or extra arguments. A failed command is reported rather than silently trying a different installer.
+
+Only one installation runs at a time. Its stdout and stderr are retained up to the last 12,000 characters each, with an expandable output view. **Cancel installation**, or the five-minute deadline, terminates the installer process tree. Successful installs re-detect versions and paths, including uv's configured bin directory and pip's user script directory. Reconnect the Python editor to restart its language server; saved path overrides still win. Network, package-manager, Python/Node prerequisites and user-account permissions can cause installation failures; no elevation is attempted. The installer uses the existing trusted worker and adds no Orca capability.
+
+侧栏「设置」中的「安装 basedpyright」和「安装 ruff」会先显示实际命令，二次确认后才执行；已安装时可预览更新命令。「重新检测」刷新版本、路径与状态。安装优先使用 uv，其次为 Python 的用户级 pip；basedpyright 还可使用全局 npm。安装期间只能运行一个任务，可取消，5 分钟后自动停止；结果与截断日志就地展示。完成后请重新连接 Python 编辑器以重启语言服务，手动路径覆盖仍优先生效。
 
 The panel's path override has highest priority. Automatic discovery checks `BASEDPYRIGHT_LANGSERVER`, PATH's `basedpyright-langserver`, then `PYRIGHT_LANGSERVER` and PATH's `pyright-langserver`. Windows checks native `.exe` launchers and `.cmd` wrappers; macOS/Linux check the unsuffixed executable. Windows command paths are quoted as a whole. A missing server produces an actionable error on the first language action.
 
@@ -22,7 +28,7 @@ Review the access Orca prints and run its returned approval command if required.
 
 ### Optional Ruff formatter
 
-Install Ruff yourself with `pip install ruff` or `uv tool install ruff`. Discovery checks `RUFF_BIN`, then `PATH` (`ruff.exe` on Windows, `ruff` elsewhere). Restart Orca after changing its environment. Missing Ruff produces the installation instructions when you choose Format document.
+Use **Settings → Ruff formatter → Install ruff**, review the command, then confirm it. The card shows Ruff's version, path and installed status, with Update and Detect again controls. Manual `pip install ruff` or `uv tool install ruff` remains supported. Discovery checks `RUFF_BIN`, then `PATH` (`ruff.exe` on Windows, `ruff` elsewhere), followed by known user tool locations. Restart Orca after externally changing its environment.
 
 The side panel's Ruff path overrides discovery immediately. Paths must be empty or identify existing files; number fields require integers within their displayed ranges. Save and Restore defaults persist the `settings` storage key and reconfigure connected editors. All settings live in the plugin panel, with English and Chinese labels. Defaults: both paths empty, semantic highlighting/inlay hints/diagnostics/completion enabled, two roots and three idle minutes. Unsupported semantic/inlay switches stay disabled and explain the basedpyright requirement until an opened Python file confirms server capabilities.
 
@@ -58,6 +64,8 @@ Semantic colors use the server's own token legend with the existing light/dark s
 
 Problems summarizes Pyright diagnostics from analyzed files across active roots, ordered by severity and showing relative paths. It is available in the toolbar and the Python Editor side panel. Selecting a row opens the target and reveals its location. Inline diagnostics remain. Summary and inline events are coalesced, bounded below the host's payload limit and sent at most every 750 ms. Pyright analyzes open files, so Problems is not a full workspace scan.
 
+The sidebar uses Orca's native components and theme tokens. Its header keeps the plugin title and refresh action. Each service retains an Installed badge and version beside its local actions. Problems, Settings and Shortcuts have separate tabs. The first load opens Problems when diagnostics exist, otherwise Settings; subsequent refreshes keep the selected tab. Problems counts the received errors, warnings and informational items, retains clickable file locations, and explains bounded summaries. Settings combines language services and Ruff in **Basic services / 基础服务**, with an independent path override disclosure for each service, followed by feature switches and memory; it tracks unsaved edits, shows save confirmation briefly, and displays validation errors inline. Navigation and editing shortcuts are grouped in the last tab. All panel labels follow Orca's English/Chinese locale.
+
 ## Memory on 8 GB machines
 
 Low-memory behavior is enabled by default:
@@ -81,7 +89,7 @@ This is a **trusted worker** plugin: its Node worker runs with your local user a
 ## Limitations
 
 - Local workspaces only; remote SSH/WSL language servers are not supported.
-- Ruff is optional and must be installed locally. It is never downloaded by this plugin.
+- Ruff is optional and must be installed locally, either manually or through a reviewed and confirmed sidebar installation. Startup and detection never download packages.
 - Orca exposes no global list of editor drafts. Unsaved **Python Editor** tabs are checked live; drafts in other editor types cannot be inspected. Save or close those tabs before Apply; this limitation is also shown in the preview.
 - Rename rejects symbolic links, hard links, read-only files, overlapping edits, outside-workspace paths and stale disk content. Multi-file replacement is rollback based, not a filesystem-wide atomic transaction. Crash recovery uses any retained `.python-rename-*.bak` files.
 - Snippets support numbered tab stops, placeholders and the first choice; advanced TextMate variable substitutions and transforms are not implemented.

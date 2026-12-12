@@ -8,6 +8,8 @@ declare module "orca" {
     "python.request": { input: Request; output: Reply };
   }
   interface PluginPanelEvents {
+    "python.installation": import("./tools").Installation;
+    "python.tools": import("./tools").ToolInventory;
     "python.settings": { settings: import("./settings").Settings };
     "python.languageServer": import("./settings").LanguageServerStatus;
     "python.problems": import("./problems").ProblemSummary;

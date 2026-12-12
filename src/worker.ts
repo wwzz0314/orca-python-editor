@@ -2,7 +2,7 @@ import type { OrcaWorkerApi, PanelRequestContext } from "orca/worker";
 import type { Request, Reply, Position } from "./protocol";
 import path from "node:path";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
-import { LspClient, findPyright } from "./lsp";
+import { LspClient } from "./lsp";
 import { contains, fromUri, key, uri, workspaceFor } from "./paths";
 import { t } from "./i18n";
 import { locate, PendingReveals } from "./navigation";
@@ -23,6 +23,8 @@ import {
   type Settings,
 } from "./settings";
 import { filterCodeActions, actionCommand } from "./codeActions";
+import { ToolManager } from "./tools";
+let toolManager: ToolManager | undefined;
 type Binding = {
   path: string;
   root: string;
@@ -126,11 +128,23 @@ async function matching(root: string, text: string): Promise<string[]> {
 }
 export default function activate(orca: OrcaWorkerApi) {
   let settings: Settings = { ...defaults };
+  const tools = new ToolManager((installation) => {
+    orca.panels.post("python.installation", installation);
+    if (installation.state !== "running")
+      void tools
+        .status(settings)
+        .then((inventory) => {
+          orca.panels.post("python.tools", inventory);
+          orca.panels.post("python.languageServer", languageServer());
+        })
+        .catch((error) => orca.log(String(error)));
+  });
+  toolManager = tools;
   function languageServer() {
     let executable = settings.pyrightPath;
     if (!executable)
       try {
-        executable = findPyright();
+        executable = tools.findServer();
       } catch {}
     const active = clients
       .roots()
@@ -152,6 +166,7 @@ export default function activate(orca: OrcaWorkerApi) {
           capability.semanticTokensProvider.range
         ),
       inlayHints: !!capability?.inlayHintProvider,
+      ...(capability ? { codeActions: !!capability.codeActionProvider } : {}),
     };
   }
   function configure(next: Settings) {
@@ -270,7 +285,7 @@ export default function activate(orca: OrcaWorkerApi) {
               });
             else if (method === "log") orca.log(String(data));
           },
-          settings.pyrightPath || findPyright({ locale }),
+          settings.pyrightPath || tools.findServer(locale),
           locale,
         ),
     );
@@ -305,6 +320,27 @@ export default function activate(orca: OrcaWorkerApi) {
     if (input.metrics && typeof input.metrics.usedJSHeapSize === "number")
       frameMetrics.set(id, input.metrics);
     const text = (name: Parameters<typeof t>[1]) => t(locale, name);
+    if (action === "toolsStatus")
+      return {
+        tools: await tools.status(settings),
+        installation: tools.state,
+        languageServer: languageServer(),
+      };
+    if (action === "prepareInstall")
+      return {
+        plan: await tools.prepare(
+          input.tool,
+          input.update === true,
+          id,
+          locale,
+        ),
+      };
+    if (action === "installTool")
+      return { installation: tools.start(input.token, input.tool, id, locale) };
+    if (action === "cancelInstall") {
+      tools.cancel(input.id);
+      return { installation: tools.state };
+    }
     if (action === "settingsGet")
       return { settings, languageServer: languageServer() };
     if (action === "settingsSave" || action === "settingsReset") {
@@ -356,20 +392,18 @@ export default function activate(orca: OrcaWorkerApi) {
       return {
         pyright: (() => {
           try {
-            return settings.pyrightPath || findPyright();
+            return settings.pyrightPath || tools.findServer();
           } catch {
             return null;
           }
         })(),
         workspaces: await rows(),
         roots: clients.roots(),
-        processes: clients
-          .roots()
-          .map((root) => ({
-            root,
-            pid: clients.peek(root)?.pid,
-            capabilities: clients.peek(root)?.capabilities,
-          })),
+        processes: clients.roots().map((root) => ({
+          root,
+          pid: clients.peek(root)?.pid,
+          capabilities: clients.peek(root)?.capabilities,
+        })),
         memory: process.memoryUsage(),
         frames: [...bindings.entries()].map(([id, b]) => ({
           id,
@@ -539,7 +573,7 @@ export default function activate(orca: OrcaWorkerApi) {
       try {
         return {
           text: await formatWithRuff(b.path, input.text, locale, {
-            executable: settings.ruffPath || undefined,
+            executable: settings.ruffPath || tools.findFormatter(locale),
           }),
         };
       } finally {
@@ -884,6 +918,8 @@ export default function activate(orca: OrcaWorkerApi) {
   });
 }
 export function deactivate() {
+  toolManager?.dispose();
+  toolManager = undefined;
   cancelBackground();
   actionMenus.clear();
   clearTimeout(previewTimer);
