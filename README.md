@@ -106,8 +106,6 @@ This is a **trusted worker** plugin: its Node worker runs with your local user a
 
 ![Right-click actions with their current shortcuts](docs/screenshots/context-menu.png)
 
-![Recording a shortcut in the editor](docs/screenshots/shortcut-recording.png)
-
 ## Limitations
 
 - Local workspaces only; remote SSH/WSL language servers are not supported.
