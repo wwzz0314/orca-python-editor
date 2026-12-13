@@ -198,7 +198,6 @@ test("loading old settings exposes recovered key warnings and panel renders thei
       locale: "zh-CN",
       host: mockHost({ requests: { "python.request": () => result } }),
     });
-    await view.toggle({ label: "快捷键" });
     assert.ok(view.find({ type: "Callout", label: /已恢复默认/ }));
     view.unmount();
     const count = mounted.posts.length;
@@ -223,7 +222,7 @@ test("settings fields validate live, block duplicate saves and permit warned glo
     }),
   });
   try {
-    await view.toggle({ label: "Shortcuts" });
+    await view.press({ label: "Edit Go to definition shortcut" });
     const input = { type: "Input", label: "Go to definition shortcut" };
     await view.type(input, "F2", { replace: true });
     assert.ok(view.find({ text: "Conflicts with Rename." }));
@@ -257,8 +256,16 @@ test("editor recording is targeted, rejects spoofed or conflicting input, persis
       handle: (_: string, fn: any) => {
         dispatch = fn;
       },
-      post: (event: string, payload: unknown, options: any) =>
-        posts.push({ event, payload, ...options }),
+      post: (event: string, payload: any, options: any) => {
+        posts.push({ event, payload, ...options });
+        if (event === "python.command" && payload.action === "recordKey")
+          queueMicrotask(() => {
+            void request(options.panel, "editor", {
+              action: "shortcutRecorderReady",
+              token: payload.token,
+            });
+          });
+      },
     },
     events: { on() {} },
     host: { call: async () => ({}) },
@@ -359,6 +366,7 @@ test("shortcut UI translations include recording, validation, recovery and globa
     "recordGuide",
     "recordOverlay",
     "recordSaved",
+    "recordUnavailable",
     "recordCancelled",
     "keyInvalid",
     "keyDuplicate",

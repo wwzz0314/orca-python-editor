@@ -27,6 +27,25 @@ async function fixture(names: string[]) {
 }
 const ok = { code: 0, stdout: "", stderr: "" };
 
+test("Python metadata comes from a bounded interpreter version probe and stays unknown on failure", async () => {
+  const f = await fixture(["python3"]);
+  const signal = new AbortController().signal;
+  let response = { code: 0, stdout: "Python 3.12.9\n", stderr: "" };
+  const manager = new ToolManager(() => {}, async (command, options) => {
+    assert.deepEqual(command.args, ["--version"]);
+    assert.equal(options?.signal, signal);
+    assert.equal(options?.timeoutMs, 3000);
+    return response;
+  }, f.env);
+  try {
+    assert.equal(await manager.pythonVersion(undefined, signal), "Python 3.12.9");
+    response = { code: 1, stdout: "", stderr: "not found" };
+    assert.equal(await manager.pythonVersion(undefined, signal), null);
+    response = { code: 0, stdout: "other program 1.2.3", stderr: "" };
+    assert.equal(await manager.pythonVersion(undefined, signal), null);
+  } finally { manager.dispose(); await f.cleanup(); }
+});
+
 test("installer commands quote Windows wrappers and refuse shell metacharacters", () => {
   assert.deepEqual(
     toolCommand(
@@ -296,14 +315,14 @@ test("settings preview shows the exact install command and requires a second pre
   });
   const rendered = await mount(panel, { host });
   try {
-    await rendered.press({ label: "Update basedpyright" });
+    await rendered.press({ testId: "update-basedpyright" });
     assert.equal(calls.filter((c) => c.action === "installTool").length, 0);
     assert.ok(
       rendered.find({ type: "CodeView", label: "Review installation" }),
     );
     await rendered.press({ text: "Cancel" });
     assert.equal(calls.filter((c) => c.action === "installTool").length, 0);
-    await rendered.press({ label: "Update basedpyright" });
+    await rendered.press({ testId: "update-basedpyright" });
     await rendered.press({ text: "Confirm and install" });
     assert.deepEqual(
       calls.find((c) => c.action === "installTool"),
@@ -314,7 +333,7 @@ test("settings preview shows the exact install command and requires a second pre
         locale: "en",
       },
     );
-    assert.equal(rendered.find({ label: "Update ruff" })?.disabled, true);
+    assert.equal(rendered.find({ testId: "update-ruff" })?.disabled, true);
     await rendered.press({ text: "Cancel installation" });
     assert.equal(calls.at(-1).action, "cancelInstall");
     await rendered.post("python.installation", {
@@ -369,7 +388,6 @@ test("settings keep dirty edits across refresh, validate inline, reset, and loca
       rendered.valueOf({ type: "Input", label: "Idle exit minutes (1–60)" }),
       "3",
     );
-    await rendered.toggle({ label: "Shortcuts" });
     assert.ok(rendered.find({ type: "Text", text: /Ctrl\+Shift\+Space/ }));
     assert.deepEqual(rendered.errors, []);
     assert.deepEqual(rendered.warnings, []);
@@ -378,8 +396,8 @@ test("settings keep dirty edits across refresh, validate inline, reset, and loca
   }
   const chinese = await mount(panel, { host: uiHost([]), locale: "zh-CN" });
   try {
-    assert.ok(chinese.find({ label: "更新 basedpyright" }));
-    await chinese.toggle({ label: "快捷键" });
+    assert.ok(chinese.find({ testId: "update-basedpyright" }));
+    await chinese.press({ label: "编辑转到定义快捷键" });
     assert.ok(chinese.find({ type: "Input", label: "转到定义快捷键" }));
     assert.deepEqual(chinese.errors, []);
     assert.deepEqual(chinese.warnings, []);

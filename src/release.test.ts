@@ -181,7 +181,7 @@ test("English is default and Chinese variants never mix the other UI language", 
   assert.ok(JSON.stringify(en.tree()).includes("Open a .py"));
   en.unmount();
   const zh = await mount(panel, { locale: "zh-CN" });
-  assert.ok(zh.summary().join(" ").includes("Python 编辑器"));
+  assert.ok(zh.find({ type: "Text", text: "Python 编辑器" }));
   zh.unmount();
 });
 test("resource pool reuses roots, disposes the least recently used and expires idle roots", () => {

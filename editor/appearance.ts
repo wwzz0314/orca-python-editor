@@ -13,33 +13,33 @@ export const typography = new Compartment();
 // Orca uses 0 for automatic line height; emitting 0px collapses all lines.
 export const cssLineHeight = (value: number) =>
   value > 0 ? value + "px" : "1.4";
-// Orca exposes UI colors to frames, not syntax colors. Use the VS Code
-// Dark Modern / Light Modern syntax palettes independently of the UI accent.
-const syntaxPalettes = {
-  dark: {
-    keyword: "#C586C0",
-    string: "#CE9178",
-    number: "#B5CEA8",
-    comment: "#6A9955",
-    function: "#DCDCAA",
-    type: "#4EC9B0",
-    variable: "#9CDCFE",
-    escape: "#D7BA7D",
-    self: "#569CD6",
-    invalid: "#F14C4C",
-  },
-  light: {
-    keyword: "#AF00DB",
-    string: "#A31515",
-    number: "#098658",
-    comment: "#008000",
-    function: "#795E26",
-    type: "#267F99",
-    variable: "#001080",
-    escape: "#EE0000",
-    self: "#0000FF",
-    invalid: "#CD3131",
-  },
+// Syntax follows VS Code's default Light+ / Dark+ token colors so Python
+// reads like the editor most people already use.
+const lightSyntax = {
+  keyword: "#0000ff",
+  control: "#af00db",
+  string: "#a31515",
+  number: "#098658",
+  comment: "#008000",
+  function: "#795e26",
+  type: "#267f99",
+  variable: "#001080",
+  escape: "#a31515",
+  self: "#0000ff",
+  invalid: "#cd3131",
+};
+const darkSyntax = {
+  keyword: "#569cd6",
+  control: "#c586c0",
+  string: "#ce9178",
+  number: "#b5cea8",
+  comment: "#6a9955",
+  function: "#dcdcaa",
+  type: "#4ec9b0",
+  variable: "#9cdcfe",
+  escape: "#d7ba7d",
+  self: "#569cd6",
+  invalid: "#f44747",
 };
 
 // The Python parser tags only the decorator's @ and treats docstrings as
@@ -60,26 +60,27 @@ export function pythonWithHighlighting() {
 }
 
 export function colors(dark: boolean) {
-  const palette = syntaxPalettes[dark ? "dark" : "light"];
+  const palette = dark ? darkSyntax : lightSyntax;
   const highlight = HighlightStyle.define([
     {
       tag: [
         tags.keyword,
-        tags.controlKeyword,
-        tags.moduleKeyword,
         tags.definitionKeyword,
+        tags.moduleKeyword,
         tags.operatorKeyword,
         tags.modifier,
       ],
       color: palette.keyword,
     },
+    { tag: tags.controlKeyword, color: palette.control },
     {
       tag: [tags.string, tags.special(tags.string), tags.regexp],
       color: palette.string,
     },
-    { tag: tags.docString, color: palette.string, fontStyle: "italic" },
+    { tag: tags.docString, color: palette.string },
     { tag: tags.escape, color: palette.escape },
-    { tag: [tags.number, tags.bool, tags.null], color: palette.number },
+    { tag: tags.number, color: palette.number },
+    { tag: [tags.bool, tags.null], color: palette.keyword },
     {
       tag: [tags.comment, tags.lineComment, tags.blockComment, tags.docComment],
       color: palette.comment,

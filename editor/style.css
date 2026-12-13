@@ -65,15 +65,32 @@ input:focus-visible {
   flex-shrink: 0;
 }
 #status {
+  display: flex;
+  align-items: center;
+  gap: 12px;
   flex: 0 0 24px;
   padding: 4px 12px;
   border-top: 1px solid var(--orca-border);
   background: var(--orca-background);
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
   color: var(--orca-muted-foreground);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+#status-position,
+#status-environment {
+  flex-shrink: 0;
+}
+#status-message {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#status-environment {
+  margin-left: auto;
 }
 #status.error {
   color: var(--orca-foreground);

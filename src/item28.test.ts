@@ -202,7 +202,7 @@ test("components settings save supported switches and disable unsupported Pyrigh
   });
   const mounted = await mount(panel, { host });
   await mounted.settled();
-  assert.equal(mounted.find({ label: "Inlay hints" })?.disabled, true);
+  assert.equal(mounted.find({ label: "Type inference" })?.disabled, true);
   assert.equal(
     mounted.find({ label: "Semantic highlighting" })?.disabled,
     true,
@@ -273,7 +273,7 @@ test("basedpyright capability event enables the two switches without remounting 
   });
   const mounted = await mount(panel, { host });
   await mounted.settled();
-  assert.equal(mounted.find({ label: "Inlay hints" })?.disabled, true);
+  assert.equal(mounted.find({ label: "Type inference" })?.disabled, true);
   await mounted.post("python.languageServer", {
     name: "basedpyright",
     executable: "/tools/basedpyright-langserver",
@@ -281,7 +281,7 @@ test("basedpyright capability event enables the two switches without remounting 
     semanticHighlighting: true,
     inlayHints: true,
   });
-  assert.equal(mounted.find({ label: "Inlay hints" })?.disabled, false);
+  assert.equal(mounted.find({ label: "Type inference" })?.disabled, false);
   assert.equal(
     mounted.find({ label: "Semantic highlighting" })?.disabled,
     false,

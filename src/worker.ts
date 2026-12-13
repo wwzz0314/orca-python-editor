@@ -4,7 +4,7 @@ import path from "node:path";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { LspClient } from "./lsp";
 import { contains, fromUri, key, uri, workspaceFor } from "./paths";
-import { t } from "./i18n";
+import { t, resolveUiLocale } from "./i18n";
 import { locate, PendingReveals } from "./navigation";
 import { RootPool, largeDocument } from "./pool";
 import { randomUUID } from "node:crypto";
@@ -24,6 +24,7 @@ import {
 } from "./settings";
 import { filterCodeActions, actionCommand } from "./codeActions";
 import { ToolManager } from "./tools";
+import { chooseProgramPath } from "./nativeDialogs";
 import {
   normalizeKeybindings,
   parseKeybinding,
@@ -40,6 +41,8 @@ import {
   type EditorActionsState,
 } from "./editorActions";
 let toolManager: ToolManager | undefined;
+let programPicker: AbortController | undefined;
+let disposeRecording: (() => void) | undefined;
 type Binding = {
   path: string;
   root: string;
@@ -151,10 +154,15 @@ export default function activate(orca: OrcaWorkerApi) {
         target: ShortcutAction;
         token: string;
         locale: string;
+        path?: string;
+        started?: (ready: boolean) => void;
+        opening?: boolean;
+        deliveredFrame?: string;
       }
     | undefined;
   function cancelRecording() {
     if (!recording) return;
+    recording.started?.(false);
     orca.panels.post(
       "python.command",
       { action: "cancelRecord", token: recording.token },
@@ -166,6 +174,24 @@ export default function activate(orca: OrcaWorkerApi) {
       { panel: recording.panel },
     );
     recording = undefined;
+  }
+  disposeRecording = cancelRecording;
+  function startRecordingIn(frame: string) {
+    if (!recording || !editors.has(frame) || recording.deliveredFrame === frame)
+      return;
+    if (recording.frame !== frame)
+      orca.panels.post(
+        "python.command",
+        { action: "cancelRecord", token: recording.token },
+        { panel: recording.frame },
+      );
+    recording.frame = frame;
+    recording.deliveredFrame = frame;
+    orca.panels.post(
+      "python.command",
+      { action: "recordKey", target: recording.target, token: recording.token },
+      { panel: frame },
+    );
   }
   const editors = new Map<string, ActionState>();
   let activeEditor: string | undefined;
@@ -207,6 +233,7 @@ export default function activate(orca: OrcaWorkerApi) {
     }
   }
   function sendEditorCommand(action: EditorAction, locale = editorLocale) {
+    locale = resolveUiLocale(settings.uiLanguage, locale);
     if (!activeEditor || !editors.has(activeEditor))
       return t(locale, "openPythonFirst");
     const reason = editorState().unavailable[action];
@@ -427,11 +454,14 @@ export default function activate(orca: OrcaWorkerApi) {
     await settingsReady;
     const { action } = input,
       id = context.panel.id;
-    const locale = typeof input.locale === "string" ? input.locale : "en";
+    const locale = resolveUiLocale(
+      settings.uiLanguage,
+      typeof input.locale === "string" ? input.locale : "en",
+    );
     const text = (name: Parameters<typeof t>[1]) => t(locale, name);
     if (context.panel.surface === "editor") {
       if (action === "close") {
-        if (recording?.frame === id) cancelRecording();
+        if (recording?.frame === id && !recording.opening) cancelRecording();
         editors.delete(id);
         if (activeEditor === id) activeEditor = [...editors.keys()].pop();
       } else {
@@ -464,34 +494,76 @@ export default function activate(orca: OrcaWorkerApi) {
       cancelRecording();
       const frame = activeEditor;
       const binding = bindings.get(frame);
-      // Select the existing document tab before asking its guest to take keyboard focus.
-      if (binding)
-        await orca.host.call("editor.open", {
-          workspaceId: binding.workspaceId,
-          path: path.relative(binding.root, binding.path).replace(/\\/g, "/"),
-        });
-      recording = {
+      const current = (recording = {
         frame,
         panel: id,
         target: input.target,
         token: randomUUID(),
         locale,
+        path: binding?.path,
+        opening: Boolean(binding),
+        started: undefined as ((ready: boolean) => void) | undefined,
+      });
+      const ready = new Promise<boolean>((resolve) => {
+        const timer = setTimeout(() => {
+          if (recording === current) cancelRecording();
+        }, 5000);
+        const abort = () => {
+          if (recording === current) cancelRecording();
+        };
+        current.started = (value) => {
+          clearTimeout(timer);
+          context.signal.removeEventListener("abort", abort);
+          current.started = undefined;
+          resolve(value);
+        };
+        context.signal.addEventListener("abort", abort, { once: true });
+        if (context.signal.aborted) abort();
+      });
+      try {
+        // editor.open may create a replacement guest; its bind request below
+        // retargets the recorder instead of leaving it in the hidden old frame.
+        if (binding) {
+          const visible = await orca.host.call("workspace.readContext", {});
+          if (visible?.workspaceId !== binding.workspaceId)
+            await orca.host.call("workspace.open", {
+              workspaceId: binding.workspaceId,
+            });
+          if (recording !== current)
+            return { recording: false, message: text("recordUnavailable") };
+          await orca.host.call("editor.open", {
+            workspaceId: binding.workspaceId,
+            path: path.relative(binding.root, binding.path).replace(/\\/g, "/"),
+          });
+        }
+        if (recording === current) startRecordingIn(current.frame);
+      } catch (error) {
+        orca.log(String(error));
+        if (recording === current) cancelRecording();
+      } finally {
+        current.opening = false;
+      }
+      const started = await ready;
+      return {
+        recording: started,
+        message: text(started ? "recordGuide" : "recordUnavailable"),
       };
-      orca.panels.post(
-        "python.command",
-        {
-          action: "recordKey",
-          target: recording.target,
-          token: recording.token,
-        },
-        { panel: recording.frame },
-      );
+    }
+    if (action === "shortcutRecorderReady") {
+      if (
+        !recording ||
+        context.panel.surface !== "editor" ||
+        recording.frame !== id ||
+        recording.token !== input.token
+      )
+        return { ok: false };
+      recording.started?.(true);
       orca.panels.post(
         "python.keyRecording",
         { target: recording.target, state: "started" },
-        { panel: id },
+        { panel: recording.panel },
       );
-      return { recording: true, message: text("recordGuide") };
+      return { ok: true };
     }
     if (action === "recordedShortcut" || action === "cancelShortcutRecording") {
       const current = recording;
@@ -506,6 +578,7 @@ export default function activate(orca: OrcaWorkerApi) {
         cancelRecording();
         return { ok: true };
       }
+      if (current.started) return { ok: false };
       const parsed = parseKeybinding(input.binding, process.platform);
       const keybindings = {
         ...settings.keybindings,
@@ -552,6 +625,42 @@ export default function activate(orca: OrcaWorkerApi) {
       };
     if (input.metrics && typeof input.metrics.usedJSHeapSize === "number")
       frameMetrics.set(id, input.metrics);
+    if (action === "chooseProgram") {
+      if (
+        context.panel.surface !== "panel" ||
+        !["basedpyright", "ruff"].includes(input.tool)
+      )
+        return { message: text("pickerUnavailable") };
+      if (programPicker) return { message: text("pickerBusy") };
+      const controller = new AbortController();
+      programPicker = controller;
+      const abort = () => controller.abort();
+      context.signal.addEventListener("abort", abort, { once: true });
+      if (context.signal.aborted) abort();
+      try {
+        const result = await chooseProgramPath(
+          text("chooseProgram"),
+          typeof input.initialPath === "string"
+            ? input.initialPath.slice(0, 4096)
+            : "",
+          controller.signal,
+        );
+        return result.unavailable
+          ? { message: text("pickerUnavailable") }
+          : result;
+      } finally {
+        context.signal.removeEventListener("abort", abort);
+        if (programPicker === controller) programPicker = undefined;
+      }
+    }
+    if (action === "runtimeInfo") {
+      const binding = bindings.get(id);
+      return {
+        pythonVersion: binding
+          ? await tools.pythonVersion(binding.root, context.signal)
+          : null,
+      };
+    }
     if (action === "toolsStatus") {
       cachedSupport = undefined;
       postEditorState();
@@ -736,6 +845,8 @@ export default function activate(orca: OrcaWorkerApi) {
         version,
         readOnly: input.readOnly,
       });
+      if (recording?.path && key(recording.path) === key(actual))
+        startRecordingIn(id);
       if (editors.has(id)) {
         editors.set(id, { ...editors.get(id)!, connected: true });
         postEditorState();
@@ -1163,6 +1274,10 @@ export default function activate(orca: OrcaWorkerApi) {
   });
 }
 export function deactivate() {
+  disposeRecording?.();
+  disposeRecording = undefined;
+  programPicker?.abort();
+  programPicker = undefined;
   toolManager?.dispose();
   toolManager = undefined;
   cancelBackground();

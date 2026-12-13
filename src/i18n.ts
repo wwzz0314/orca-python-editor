@@ -1,4 +1,47 @@
 const messages = {
+  services: ["Services", "服务"],
+  editorBehavior: ["Editor behavior", "编辑器行为"],
+  resourceLimits: ["Resource limits", "资源限制"],
+  featureHelp: ["About {feature}", "{feature}说明"],
+  install: ["Install", "安装"],
+  update: ["Update", "更新"],
+  chooseProgram: ["Choose file…", "选择文件…"],
+  detectingProgram: ["Detecting program…", "正在检测程序…"],
+  programNotInstalled: [
+    "Not installed; automatic detection is unavailable.",
+    "未安装，无法自动检测。",
+  ],
+  customProgram: ["Custom program path", "自定义程序路径"],
+  pickerUnavailable: [
+    "The system file picker is unavailable. Enter the program path manually.",
+    "系统文件选择器不可用，请手动输入程序路径。",
+  ],
+  pickerBusy: ["A file picker is already open.", "已有文件选择器打开。"],
+  editShortcut: ["Edit {action} shortcut", "编辑{action}快捷键"],
+  keyUnset: ["Unassigned", "未设置"],
+  hideSeverity: ["Hide {severity} diagnostics", "隐藏{severity}诊断"],
+  showSeverity: ["Show {severity} diagnostics", "显示{severity}诊断"],
+  collapseProblems: ["Collapse problems", "收起问题"],
+  expandProblems: ["Expand problems", "展开问题"],
+  noMatchingProblems: [
+    "No problems match these filters",
+    "当前筛选条件下没有问题",
+  ],
+  problemFiltersHelp: [
+    "Use the severity counts to include or hide diagnostics.",
+    "点击严重程度计数以显示或隐藏诊断。",
+  ],
+  receivedProblems: [
+    "Received {count} of {total} diagnostics; all severity counts describe this received summary.",
+    "已接收 {count} 条，共 {total} 条诊断；严重程度计数均以已接收汇总为准。",
+  ],
+  collapseProblemFile: ["Collapse {file}", "收起 {file}"],
+  expandProblemFile: ["Expand {file}", "展开 {file}"],
+  problemLine: ["Line {line}", "第 {line} 行"],
+  pythonVersionUnknown: [
+    "Python interpreter version is unavailable.",
+    "未检测到 Python 解释器版本。",
+  ],
   interfaceLanguage: ["Interface language", "界面语言"],
   interfaceLanguageHint: [
     "Preview this panel immediately; save to apply to all Python editors.",
@@ -7,7 +50,10 @@ const messages = {
   followOrca: ["Follow Orca", "跟随 Orca"],
   languageEnglish: ["English", "英语"],
   languageChinese: ["Simplified Chinese", "简体中文"],
-  settingsLanguage: ["Choose a supported interface language.", "请选择支持的界面语言。"],
+  settingsLanguage: [
+    "Choose a supported interface language.",
+    "请选择支持的界面语言。",
+  ],
   shortcutBinding: ["{action} shortcut", "{action}快捷键"],
   recordShortcut: ["Record {action}", "录制{action}"],
   resetShortcut: ["Restore {action} default", "恢复{action}默认键位"],
@@ -18,14 +64,18 @@ const messages = {
     "先打开一个 Python 文件再录制。",
   ],
   recordGuide: [
-    "Press a shortcut in the editor. Escape cancels.",
-    "在编辑器中按下快捷键，Esc 取消。",
+    "Click the recording box in the editor, then press a shortcut. Escape cancels.",
+    "点击编辑器中的录制框，再按下快捷键，Esc 取消。",
   ],
   recordOverlay: [
-    "Press a shortcut · Escape to cancel",
-    "按下快捷键，Esc 取消",
+    "Click here, then press a shortcut · Escape to cancel",
+    "点击此处，按下快捷键；Esc 取消",
   ],
   recordSaved: ["Shortcut saved and applied.", "快捷键已保存并生效。"],
+  recordUnavailable: [
+    "The editor did not start recording. Select the Python editor tab and try again.",
+    "编辑器未能开始录制，请切换到 Python 编辑器标签后重试。",
+  ],
   recordCancelled: ["Recording cancelled.", "已取消录制。"],
   keyInvalid: [
     "Use one key with optional Mod, Ctrl, Meta, Alt or Shift modifiers, for example Mod+Shift+K. A modifier alone is invalid.",
@@ -60,7 +110,7 @@ const messages = {
   detectServer: ["Detect language server again", "重新检测语言服务"],
   detectRuff: ["Detect Ruff again", "重新检测 Ruff"],
   detectedPath: ["Detected: {path}", "已检测：{path}"],
-  pathOverride: ["Path override", "路径覆盖"],
+  pathOverride: ["Program path", "程序路径"],
   basicServices: ["Basic services", "基础服务"],
   sidebarTabs: ["Python Editor sections", "Python 编辑器分区"],
   shortcuts: ["Shortcuts", "快捷键"],
@@ -92,9 +142,13 @@ const messages = {
   severityError: ["Error", "错误"],
   severityWarning: ["Warning", "警告"],
   severityInfo: ["Info", "提示"],
+  fileProblemsCount: ["{count} problems", "{count} 条"],
+  problemLocation: ["Ln {line}, Col {column}", "第 {line} 行，第 {column} 列"],
+  previousProblems: ["Previous page", "上一页"],
+  nextProblems: ["Next page", "下一页"],
   problemsShowing: [
-    "Showing the first {count} of {total} problems",
-    "显示前 {count} 条，共 {total} 条问题",
+    "Showing {from}–{to} of {total} problems",
+    "显示第 {from}–{to} 条，共 {total} 条问题",
   ],
   countsPartial: [
     "Severity counts cover the received summary only.",
@@ -149,7 +203,7 @@ const messages = {
   ],
   serverDifference: [
     "basedpyright adds semantic highlighting and inlay hints. Pyright supports navigation, completion and diagnostics.",
-    "basedpyright 增加语义高亮与 Inlay hints；Pyright 支持导航、补全和诊断。",
+    "basedpyright 增加语义高亮与类型推断；Pyright 支持导航、补全和诊断。",
   ],
   ruffService: ["Ruff formatter", "Ruff 格式化工具"],
   ruffDescription: [
@@ -212,7 +266,9 @@ const messages = {
   ],
   settings: ["Settings", "设置"],
   languageService: ["Language services", "语言服务"],
-  pyrightPath: ["Language server path override", "语言服务器路径覆盖"],
+  pyrightPath: ["Language server program path", "语言服务器程序路径"],
+  expandProgramPath: ["Expand {tool} program path", "展开 {tool} 程序路径"],
+  collapseProgramPath: ["Collapse {tool} program path", "收起 {tool} 程序路径"],
   languageServer: ["Language server", "语言服务器"],
   notDetected: ["Not detected", "未检测到"],
   ruffPath: ["Ruff path", "Ruff 路径"],
@@ -241,7 +297,7 @@ const messages = {
   ],
   serviceSupport: [
     "Semantic highlighting and inlay hints require basedpyright. Open a Python file to check server capabilities; unsupported features stay disabled.",
-    "语义高亮与 Inlay hints 需要 basedpyright。打开 Python 文件后检查服务端能力；不支持的功能保持禁用。",
+    "语义高亮与类型推断需要 basedpyright。打开 Python 文件后检查服务端能力；不支持的功能保持禁用。",
   ],
   noSemantic: [
     "This language server does not provide semantic tokens.",
@@ -249,7 +305,7 @@ const messages = {
   ],
   noInlay: [
     "This language server does not provide inlay hints.",
-    "此语言服务未提供 Inlay hints。",
+    "此语言服务未提供类型推断。",
   ],
   codeActions: ["Code actions", "代码操作"],
   noActions: ["No available actions", "无可用操作"],
@@ -427,7 +483,7 @@ const messages = {
   ],
   panelLocal: [
     "Language services run locally. basedpyright enables semantic colors and inlay hints; Pyright supports the core features. Downloads require an explicitly confirmed installation.",
-    "语言服务在本机运行。basedpyright 支持语义高亮与 Inlay hints；Pyright 支持基础功能。只有明确确认安装后才会下载依赖。",
+    "语言服务在本机运行。basedpyright 支持语义高亮与类型推断；Pyright 支持基础功能。只有明确确认安装后才会下载依赖。",
   ],
   panelLimits: [
     "Local workspaces only. Rename can write to disk after preview; Ruff is optional for formatting.",
@@ -439,7 +495,10 @@ export type UiLanguage = "auto" | "en" | "zh-CN";
 export function isUiLanguage(value: unknown): value is UiLanguage {
   return value === "auto" || value === "en" || value === "zh-CN";
 }
-export function resolveUiLocale(language: UiLanguage, hostLocale?: string): string {
+export function resolveUiLocale(
+  language: UiLanguage,
+  hostLocale?: string,
+): string {
   return language === "auto" ? hostLocale || "en" : language;
 }
 export function isChinese(locale?: string): boolean {

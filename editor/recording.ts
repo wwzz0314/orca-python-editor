@@ -6,19 +6,23 @@ export function recordShortcut(
   focus: () => void,
   save: (binding: string) => unknown,
   cancel: () => unknown,
+  ready: () => unknown = () => {},
 ) {
   const overlay = document.createElement("div");
   overlay.className = "shortcut-recorder";
   overlay.setAttribute("role", "dialog");
   overlay.setAttribute("aria-label", tr("recordOverlay"));
-  const label = document.createElement("span");
+  const label = document.createElement("button");
+  label.type = "button";
+  label.className = "shortcut-receiver";
   label.textContent = tr("recordOverlay");
-  label.setAttribute("role", "status");
+  label.setAttribute("aria-label", tr("recordOverlay"));
+  label.onclick = () => label.focus({ preventScroll: true });
   const close = document.createElement("button");
   close.type = "button";
   close.textContent = tr("cancel");
   overlay.append(label, close);
-  editor.append(overlay);
+  (editor.parentElement || editor).append(overlay);
   let disposed = false;
   function dispose() {
     if (disposed) return;
@@ -34,6 +38,7 @@ export function recordShortcut(
   function capture(event: KeyboardEvent) {
     event.preventDefault();
     event.stopImmediatePropagation();
+    if (event.repeat) return;
     if (event.key === "Escape") {
       cancelled();
       return;
@@ -51,6 +56,12 @@ export function recordShortcut(
   }
   close.onclick = cancelled;
   window.addEventListener("keydown", capture, true);
-  focus();
+  // A dedicated receiver prevents CodeMirror from reclaiming the sidebar's
+  // key press while its isolated guest is becoming active.
+  window.focus();
+  label.focus({ preventScroll: true });
+  // The host may retain native keyboard focus in the sidebar. The visible
+  // receiver also accepts an explicit click; ready acknowledges delivery.
+  run(ready);
   return { dispose };
 }

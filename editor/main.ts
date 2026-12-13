@@ -17,6 +17,7 @@ import {
 import { applyCompletion, signatureParams } from "./completion";
 import { renderHover } from "./hover";
 import { hoverContentBlocks } from "./hover-model";
+import { unfoldForPosition } from "./folding";
 import { jumpable } from "./jumpable";
 import { lspDecorations, refreshDecorations } from "./decorations";
 import { defaults, normalizeSettings, type Settings } from "../src/settings";
@@ -31,7 +32,7 @@ import { indentWithTab } from "@codemirror/commands";
 import type { Position, Location, Request } from "../src/protocol";
 import type { Typography } from "../src/typography";
 import { start } from "./sync";
-import { isChinese } from "../src/i18n";
+import { isChinese, resolveUiLocale } from "../src/i18n";
 import { largeDocument } from "../src/limits";
 import { shortcutKeymap } from "./shortcuts";
 import { browserPlatform, parseKeybinding } from "../src/keybindings";
@@ -52,6 +53,8 @@ import {
   el,
   tr,
   status,
+  cursorStatus,
+  runtimeStatus,
   run,
   list,
   row,
@@ -62,6 +65,8 @@ import {
   form,
   editorActions,
   panelIs,
+  editorLocale,
+  setEditorLocale,
 } from "./ui";
 
 const samePath = (a: string, b: string) => {
@@ -89,7 +94,7 @@ const call = (input: Request, signal?: AbortSignal) => {
       JSON.stringify({
         ...input,
         editorState: actionState(),
-        locale: orca.locale,
+        locale: editorLocale(),
         metrics: memory
           ? {
               usedJSHeapSize: memory.usedJSHeapSize,
@@ -114,10 +119,12 @@ let settings: Settings = { ...defaults };
 let refreshLspLayers: () => Promise<void> = async () => {};
 let problemSummary: ProblemSummary = { items: [], total: 0, truncated: false };
 const actionKeys = new Compartment();
+const interfacePhrases = new Compartment();
 let contextActions: ReturnType<typeof editorActions> | undefined;
 let recording: { token: string; dispose: () => void } | undefined;
 let languageService: boolean | undefined;
 let formatter: boolean | undefined;
+let detectedPythonVersion: string | null = null;
 const renameLock = new Compartment();
 let lockToken = "";
 let lockTimer: ReturnType<typeof setTimeout>;
@@ -189,14 +196,17 @@ function reveal(p: Position) {
   const pos = offset(p);
   view.dispatch({
     selection: { anchor: pos },
-    effects: EditorView.scrollIntoView(pos, { y: "center" }),
+    effects: [
+      ...unfoldForPosition(view.state, pos),
+      EditorView.scrollIntoView(pos, { y: "center" }),
+    ],
   });
   const cursor = tr("cursor", { line: p.line + 1, column: p.character + 1 });
   view.contentDOM.setAttribute(
     "aria-label",
     tr("editor") + " " + file + " " + cursor,
   );
-  status("Pyright · " + cursor);
+  status("");
   view.focus();
 }
 async function consumeReveal(jump: any) {
@@ -287,7 +297,7 @@ async function complete(ctx: CompletionContext) {
             item = { ...i, ...reply.result };
           }
           if (rev !== revision || !settings.completion) return;
-          applyCompletion(v, c, item, from, to, orca.locale);
+          applyCompletion(v, c, item, from, to, editorLocale());
         }),
       info:
         typeof i.documentation === "string"
@@ -296,6 +306,34 @@ async function complete(ctx: CompletionContext) {
     })),
     validFor: () => false,
   };
+}
+function editorPhrases() {
+  return EditorState.phrases.of(
+    isChinese(editorLocale())
+      ? {
+          Find: "查找",
+          Replace: "替换",
+          next: "下一个",
+          previous: "上一个",
+          all: "全部",
+          "match case": "区分大小写",
+          "by word": "全字匹配",
+          regexp: "正则表达式",
+          close: "关闭",
+          replace: "替换",
+          "replace all": "全部替换",
+          "Find next": "查找下一个",
+          "Find previous": "查找上一个",
+          "No diagnostics": "没有问题",
+          Diagnostics: "问题",
+          "Fold line": "折叠行",
+          "Unfold line": "展开行",
+          to: "至",
+          "folded code": "已折叠代码",
+          "Control character": "控制字符",
+        }
+      : {},
+  );
 }
 const view = new EditorView({
   parent: el("editor"),
@@ -344,32 +382,7 @@ const view = new EditorView({
           return locations(result).length > 0;
         },
       }),
-      EditorState.phrases.of(
-        isChinese(orca.locale)
-          ? {
-              Find: "查找",
-              Replace: "替换",
-              next: "下一个",
-              previous: "上一个",
-              all: "全部",
-              "match case": "区分大小写",
-              "by word": "全字匹配",
-              regexp: "正则表达式",
-              close: "关闭",
-              replace: "替换",
-              "replace all": "全部替换",
-              "Find next": "查找下一个",
-              "Find previous": "查找上一个",
-              "No diagnostics": "没有问题",
-              Diagnostics: "问题",
-              "Fold line": "折叠行",
-              "Unfold line": "展开行",
-              to: "至",
-              "folded code": "已折叠代码",
-              "Control character": "控制字符",
-            }
-          : {},
-      ),
+      interfacePhrases.of(editorPhrases()),
       autocompletion({ override: [complete] }),
       theme.of(colors(document.documentElement.classList.contains("dark"))),
       typography.of([]),
@@ -431,6 +444,7 @@ const view = new EditorView({
       }),
       EditorView.updateListener.of((update) => {
         if (update.docChanged || update.selectionSet) {
+          updateStatusBar();
           clearTimeout(signatureTimer);
           const head = update.state.selection.main.head;
           const trigger = update.docChanged
@@ -482,6 +496,12 @@ const view = new EditorView({
   }),
 });
 large = largeDocument(session.value);
+function updateStatusBar() {
+  const position = at(view.state.selection.main.head);
+  cursorStatus(position.line + 1, position.character + 1);
+  runtimeStatus(detectedPythonVersion);
+}
+updateStatusBar();
 async function signatureHelp(trigger?: string) {
   if (!file || isLarge() || lockToken) return;
   const rev = revision,
@@ -626,16 +646,21 @@ orca.plugin.on("python.problems", (summary) => {
 });
 function applySettings(value: Settings) {
   settings = normalizeSettings(value, browserPlatform());
+  setEditorLocale(resolveUiLocale(settings.uiLanguage, orca.locale));
   view.dispatch({
-    effects: actionKeys.reconfigure(
-      shortcutKeymap(
-        settings.keybindings,
-        (action) => run(() => actions[action]()),
-        browserPlatform(),
+    effects: [
+      actionKeys.reconfigure(
+        shortcutKeymap(
+          settings.keybindings,
+          (action) => run(() => actions[action]()),
+          browserPlatform(),
+        ),
       ),
-    ),
+      interfacePhrases.reconfigure(editorPhrases()),
+    ],
   });
   contextActions?.refresh();
+  updateStatusBar();
   if (!settings.completion) closeCompletion(view);
   view.dispatch({ effects: refreshDecorations.of(null) });
   if (!settings.diagnostics) showDiagnostics([]);
@@ -1027,6 +1052,21 @@ function connect(path?: string): Promise<void> {
       return;
     }
     file = reply.path;
+    detectedPythonVersion = null;
+    const boundPath = file;
+    void call({ action: "runtimeInfo" })
+      .then((info) => {
+        if (file !== boundPath) return;
+        detectedPythonVersion =
+          typeof info.pythonVersion === "string" ? info.pythonVersion : null;
+        updateStatusBar();
+      })
+      .catch(() => {
+        if (file === boundPath) {
+          detectedPythonVersion = null;
+          updateStatusBar();
+        }
+      });
     languageService = reply.actionSupport?.languageService;
     formatter = reply.actionSupport?.formatter;
     applySettings(reply.settings || settings);
@@ -1089,6 +1129,7 @@ orca.plugin.on("python.command", (command) => {
             token: command.token,
           });
         },
+        () => call({ action: "shortcutRecorderReady", token: command.token }),
       ),
     };
     return;

@@ -1,12 +1,11 @@
 import {
-  Heading,
   Stack,
   Row,
   Text,
+  Link,
   Button,
   IconButton,
-  Badge,
-  Card,
+  Code,
   List,
   ListItem,
   Input,
@@ -15,8 +14,6 @@ import {
   Separator,
   EmptyState,
   Field,
-  Tabs,
-  Tab,
   Collapsible,
   Toolbar,
   Callout,
@@ -29,7 +26,6 @@ import {
   set,
   plugin,
   type PanelContext,
-  type Tone,
 } from "orca";
 import { t, resolveUiLocale, isUiLanguage, type MessageKey } from "./i18n";
 import {
@@ -74,8 +70,9 @@ const validation = atom<SettingsErrors>({});
 const saving = atom(true);
 const saved = atom(false);
 const refreshing = atom(false);
-// First visit opens settings when there are no diagnostics; a person's selection always wins.
-const activeTab = atom("");
+const problemsOpen = atom(true);
+const severityFilters = atom([true, true, true]);
+const expandedFiles = atom<Record<string, boolean>>({});
 const serverPathOpen = atom(false);
 const ruffPathOpen = atom(false);
 const server = atom<Service>({
@@ -87,12 +84,17 @@ const server = atom<Service>({
 });
 const summary = atom<ProblemSummary>({ items: [], total: 0, truncated: false });
 const limit = atom(150);
+const problemPageSize = 150;
 const error = atom("");
 const editor = atom<EditorActionsState>({ active: false, unavailable: {} });
 const keyMessages = atom<Partial<Record<ShortcutAction, string>>>({});
 const recordingTarget = atom<ShortcutAction | null>(null);
 const keybindingWarnings = atom<ShortcutAction[]>([]);
-const shortcutsOpen = atom(false);
+const shortcutEditor = atom<ShortcutAction | null>(null);
+const suggestedPaths = atom<Partial<Record<ToolName, string>>>({});
+const detectingPaths = atom<Partial<Record<ToolName, boolean>>>({});
+const pathMessages = atom<Partial<Record<ToolName, string>>>({});
+const pickingPath = atom<ToolName | null>(null);
 const tools = atom<ToolInventory | null>(null);
 const plan = atom<InstallPlan | null>(null);
 const installation = atom<Installation | null>(null);
@@ -136,7 +138,7 @@ async function save(reset = false) {
     const result = await plugin.request("python.request", {
       action: reset ? "settingsReset" : "settingsSave",
       settings: read(draft),
-      locale: env.locale,
+      locale: panelLocale(),
     });
     set(validation, result.errors || {});
     if (result.settings) {
@@ -163,12 +165,13 @@ async function refreshTools() {
   const current = statusGeneration;
   const result = await plugin.request("python.request", {
     action: "toolsStatus",
-    locale: env.locale,
+    locale: panelLocale(),
   });
   if (result.tools) set(tools, result.tools);
   if (result.installation) set(installation, result.installation);
   if (result.languageServer && current === statusGeneration)
     set(server, result.languageServer);
+  return result.tools as ToolInventory | undefined;
 }
 async function refresh() {
   if (read(refreshing)) return;
@@ -178,21 +181,19 @@ async function refresh() {
   try {
     await Promise.all([
       plugin
-        .request("python.request", { action: "problems", locale: env.locale })
+        .request("python.request", {
+          action: "problems",
+          locale: panelLocale(),
+        })
         .then((result) => {
           if (result?.summary && current === generation) {
             set(summary, result.summary);
-            if (!read(activeTab))
-              set(
-                activeTab,
-                result.summary.items.length ? "problems" : "settings",
-              );
           }
         }),
       plugin
         .request("python.request", {
           action: "settingsGet",
-          locale: env.locale,
+          locale: panelLocale(),
         })
         .then((result) => {
           if (result.languageServer && status === statusGeneration)
@@ -213,7 +214,7 @@ async function open(problem: Problem) {
       action: "open",
       uri: problem.uri,
       position: problem.range.start,
-      locale: env.locale,
+      locale: panelLocale(),
     });
   } catch (e: any) {
     set(error, e.message);
@@ -229,7 +230,7 @@ async function previewInstall(tool: ToolName, update: boolean) {
       action: "prepareInstall",
       tool,
       update,
-      locale: env.locale,
+      locale: panelLocale(),
     });
     if (result.plan) set(plan, result.plan);
   } catch (e: any) {
@@ -248,7 +249,7 @@ async function confirmInstall() {
       action: "installTool",
       tool: preview.tool,
       token: preview.token,
-      locale: env.locale,
+      locale: panelLocale(),
     });
     if (result.installation) set(installation, result.installation);
     set(plan, null);
@@ -263,7 +264,7 @@ async function cancelInstallation() {
     await plugin.request("python.request", {
       action: "cancelInstall",
       id: read(installation)?.id,
-      locale: env.locale,
+      locale: panelLocale(),
     });
   } catch (e: any) {
     set(error, e.message);
@@ -271,6 +272,9 @@ async function cancelInstallation() {
 }
 export function setup(ctx: PanelContext) {
   signal = ctx.signal;
+  set(pickingPath, null);
+  set(detectingPaths, {});
+  set(saved, false);
   ctx.subscriptions.push(
     plugin.on("python.editorActionsState", (value) => set(editor, value)),
     plugin.on("python.settings", (value) => {
@@ -325,7 +329,7 @@ export function setup(ctx: PanelContext) {
     }),
   );
   void plugin
-    .request("python.request", { action: "settingsGet", locale: env.locale })
+    .request("python.request", { action: "settingsGet", locale: panelLocale() })
     .then((result) => {
       applySettings(normalizeSettings(result.settings));
       set(keybindingWarnings, result.keybindingWarnings || []);
@@ -337,7 +341,7 @@ export function setup(ctx: PanelContext) {
   void plugin
     .request("python.request", {
       action: "editorActionsState",
-      locale: env.locale,
+      locale: panelLocale(),
     })
     .then((result) => {
       if (result.editor) set(editor, result.editor);
@@ -358,7 +362,7 @@ function ShortcutSettings() {
       const result = await plugin.request("python.request", {
         action: "recordShortcut",
         target,
-        locale: env.locale,
+        locale: panelLocale(),
       });
       if (result.recording) set(recordingTarget, target);
       set(keyMessages, {
@@ -370,102 +374,117 @@ function ShortcutSettings() {
     }
   };
   return (
-    <Collapsible
-      title={tr("shortcuts")}
-      open={read(shortcutsOpen)}
-      onChange={(value) => set(shortcutsOpen, value)}
-    >
-      <Stack gap="sm">
-        <Text muted size="sm">
+    <Stack gap="sm">
+      {read(keybindingWarnings).length > 0 && (
+        <Callout
+          tone="warning"
+          icon="warning"
+          title={tr("keyRecovered", {
+            actions: read(keybindingWarnings)
+              .map((id) => tr(id))
+              .join(", "),
+          })}
+        />
+      )}
+      {!read(editor).active && (
+        <Text muted size="xs">
+          {tr("recordNeedsEditor")}
+        </Text>
+      )}
+      {shortcutActions.map(({ id }) => {
+        const issue = issues[id];
+        const message = issue
+          ? issue.conflict
+            ? tr("keyDuplicate", { action: tr(issue.conflict) })
+            : tr("keyInvalid")
+          : undefined;
+        return (
+          <Stack key={id} gap="xs">
+            <Row gap="sm" align="center" justify="between">
+              <Box grow minWidth={0}>
+                <Text size="sm">{tr(id)}</Text>
+              </Box>
+              <Button
+                key={"record-" + id}
+                tooltip={tr(
+                  !read(editor).active ? "recordNeedsEditor" : "recordShortcut",
+                  { action: tr(id) },
+                )}
+                size="sm"
+                variant="outline"
+                disabled={!read(editor).active || read(saving)}
+                onPress={() => record(id)}
+              >
+                {parseKeybinding(bindings[id], browserPlatform())?.label ||
+                  bindings[id] ||
+                  tr("keyUnset")}
+              </Button>
+              <IconButton
+                icon="edit"
+                label={tr("editShortcut", { action: tr(id) })}
+                size="sm"
+                variant="ghost"
+                disabled={read(saving)}
+                onPress={() =>
+                  set(shortcutEditor, read(shortcutEditor) === id ? null : id)
+                }
+              />
+            </Row>
+            {read(shortcutEditor) === id && (
+              <Field
+                label={tr("shortcutBinding", { action: tr(id) })}
+                error={message}
+              >
+                <Input
+                  label={tr("shortcutBinding", { action: tr(id) })}
+                  labelHidden
+                  value={bindings[id]}
+                  invalid={!!issue}
+                  disabled={read(saving)}
+                  onChange={(value) => update(id, value)}
+                />
+              </Field>
+            )}
+            {message && read(shortcutEditor) !== id && (
+              <Text size="xs" tone="danger">
+                {message}
+              </Text>
+            )}
+            {possibleGlobalConflict(bindings[id], browserPlatform()) && (
+              <Text tone="warning" size="xs">
+                {tr("keyGlobalWarning")}
+              </Text>
+            )}
+            {read(keyMessages)[id] && (
+              <Text size="xs">{read(keyMessages)[id]}</Text>
+            )}
+          </Stack>
+        );
+      })}
+      <Row justify="end">
+        <Button
+          key="reset-shortcuts"
+          size="sm"
+          variant="ghost"
+          disabled={read(saving)}
+          onPress={() => {
+            change("keybindings", { ...defaultKeybindings });
+            set(keyMessages, {});
+          }}
+        >
+          {tr("restoreDefault")}
+        </Button>
+      </Row>
+      {read(shortcutEditor) && (
+        <Text muted size="xs">
           {tr("keyFormatHelp")}
         </Text>
-        <Text muted size="xs">
-          {tr("keyGlobalWarning")}
-        </Text>
-        {read(keybindingWarnings).length > 0 && (
-          <Callout
-            tone="warning"
-            title={tr("keyRecovered", {
-              actions: read(keybindingWarnings)
-                .map((id) => tr(id))
-                .join(", "),
-            })}
-          />
-        )}
-        {!read(editor).active && (
-          <Text muted size="sm">
-            {tr("recordNeedsEditor")}
-          </Text>
-        )}
-        {shortcutActions.map(({ id }) => {
-          const issue = issues[id];
-          const message = issue
-            ? issue.conflict
-              ? tr("keyDuplicate", { action: tr(issue.conflict) })
-              : tr("keyInvalid")
-            : undefined;
-          return (
-            <Stack key={id} gap="xs">
-              <Row gap="sm" align="end" wrap>
-                <Box grow minWidth={160}>
-                  <Field label={tr(id)} error={message}>
-                    <Input
-                      label={tr("shortcutBinding", { action: tr(id) })}
-                      labelHidden
-                      value={bindings[id]}
-                      invalid={!!issue}
-                      onChange={(value) => update(id, value)}
-                    />
-                  </Field>
-                </Box>
-                <Button
-                  tooltip={tr(
-                    !read(editor).active
-                      ? "recordNeedsEditor"
-                      : "recordShortcut",
-                    { action: tr(id) },
-                  )}
-                  size="sm"
-                  variant="ghost"
-                  disabled={!read(editor).active || read(saving)}
-                  onPress={() => record(id)}
-                >
-                  {tr("record")}
-                </Button>
-                <Button
-                  tooltip={tr("resetShortcut", { action: tr(id) })}
-                  size="sm"
-                  variant="ghost"
-                  onPress={() => update(id, defaultKeybindings[id])}
-                >
-                  {tr("restoreDefault")}
-                </Button>
-              </Row>
-              <Text muted size="xs">
-                {parseKeybinding(bindings[id], browserPlatform())?.label || "—"}
-              </Text>
-              {possibleGlobalConflict(bindings[id], browserPlatform()) && (
-                <Text tone="warning" size="xs">
-                  {tr("keyGlobalWarning")}
-                </Text>
-              )}
-              {read(keyMessages)[id] && (
-                <Text size="sm">{read(keyMessages)[id]}</Text>
-              )}
-              {read(recordingTarget) === id && (
-                <Text tone="accent" size="sm">
-                  {tr("recordGuide")}
-                </Text>
-              )}
-            </Stack>
-          );
-        })}
-        <Text muted size="xs">
-          {tr("completionSwitch")}: {tr("completionKeys")} · {tr("signature")}:{" "}
-          {tr("signatureKeys")}
-        </Text>
-      </Stack>
-    </Collapsible>
+      )}
+      <Text muted size="xs">
+        {tr("completionSwitch")}: {tr("completionKeys")} · {tr("signature")}:{" "}
+        {tr("signatureKeys")}
+      </Text>
+    </Stack>
   );
 }
 
@@ -485,28 +504,28 @@ function Feature({
   onChange: (value: boolean) => void;
 }) {
   return (
-    <Stack gap="xs">
-      <Switch
-        label={tr(label)}
-        checked={checked}
-        disabled={disabled}
-        onChange={onChange}
+    <Box direction="row" gap="xs" align="center" minHeight={32}>
+      <Box grow minWidth={0}>
+        <Switch
+          label={tr(label)}
+          checked={checked}
+          disabled={disabled}
+          onChange={onChange}
+        />
+      </Box>
+      <IconButton
+        icon="info"
+        label={tr("featureHelp", { feature: tr(label) })}
+        tooltip={reason ? tr(description) + " " + tr(reason) : tr(description)}
+        variant="ghost"
+        tone="neutral"
+        size="xs"
       />
-      <Text muted size="sm">
-        {tr(reason || description)}
-      </Text>
-    </Stack>
+    </Box>
   );
 }
-function ToolCard({
-  title,
-  tool,
-  info,
-}: {
-  title: MessageKey;
-  tool: ToolName;
-  info?: ToolInfo;
-}) {
+
+function ToolCard({ tool, info }: { tool: ToolName; info?: ToolInfo }) {
   const busy =
     read(preparing) ||
     read(installation)?.state === "running" ||
@@ -518,44 +537,92 @@ function ToolCard({
   const field = tool === "ruff" ? "ruffPath" : "pyrightPath";
   const open = tool === "ruff" ? ruffPathOpen : serverPathOpen;
   const issue = read(validation)[field];
+  const current = read(draft)[field];
+  const suggested = read(suggestedPaths)[tool] || "";
+  const detecting = !!read(detectingPaths)[tool];
+  const togglePath = async (value: boolean) => {
+    set(open, value);
+    if (!value) return;
+    set(detectingPaths, { ...read(detectingPaths), [tool]: true });
+    set(pathMessages, { ...read(pathMessages), [tool]: "" });
+    try {
+      const inventory = await refreshTools();
+      const detected =
+        tool === "ruff" ? inventory?.ruff : inventory?.languageServer;
+      if (!signal?.aborted && read(open))
+        set(suggestedPaths, {
+          ...read(suggestedPaths),
+          [tool]: detected?.installed ? detected.path : "",
+        });
+    } catch (e: any) {
+      set(pathMessages, { ...read(pathMessages), [tool]: e.message });
+    } finally {
+      if (!signal?.aborted)
+        set(detectingPaths, { ...read(detectingPaths), [tool]: false });
+    }
+  };
+  const choose = async () => {
+    if (read(pickingPath)) return;
+    set(pickingPath, tool);
+    set(pathMessages, { ...read(pathMessages), [tool]: "" });
+    try {
+      const result = await plugin.request(
+        "python.request",
+        {
+          action: "chooseProgram",
+          tool,
+          initialPath: read(draft)[field] || read(suggestedPaths)[tool] || "",
+          locale: panelLocale(),
+        },
+        { timeoutMs: 120000 },
+      );
+      if (typeof result.path === "string") change(field, result.path);
+      if (result.message)
+        set(pathMessages, { ...read(pathMessages), [tool]: result.message });
+    } catch (e: any) {
+      set(pathMessages, { ...read(pathMessages), [tool]: e.message });
+    } finally {
+      if (!signal?.aborted) set(pickingPath, null);
+    }
+  };
   return (
     <Stack gap="sm">
-      <Row gap="sm" align="center" justify="between" wrap>
+      <Row gap="sm" align="center" justify="between">
         <Box grow minWidth={0} gap="xs">
-          <Row gap="sm" align="center" wrap>
-            <Text weight="medium">{tr(title)}</Text>
-            <Badge tone={installed ? "success" : "warning"}>
-              {tr(installed ? "installed" : "notDetected")}
-            </Badge>
-          </Row>
-          {installed && (
-            <Text muted size="sm">
-              {info?.version || info?.name || tr("versionUnknown")}
+          <Row gap="sm" align="center">
+            <StatusDot tone={installed ? "success" : "warning"} />
+            <Text size="sm" weight="medium">
+              {tool === "ruff" ? "Ruff" : info?.name || "basedpyright"}
             </Text>
-          )}
+          </Row>
+          <Text muted size="xs">
+            {installed
+              ? info?.version?.replace(
+                  /^(?:basedpyright|pyright|ruff)\s+/i,
+                  "",
+                ) || tr("versionUnknown")
+              : tr("notDetected")}
+          </Text>
         </Box>
         <Row gap="xs" align="center">
-          {update ? (
-            <IconButton
-              icon="download"
-              label={tr("updateTool", { tool })}
-              tone="accent"
-              variant="outline"
-              size="sm"
-              disabled={busy}
-              onPress={() => previewInstall(tool, true)}
-            />
-          ) : (
-            <Button
-              size="sm"
-              tone="accent"
-              icon="download"
-              disabled={busy}
-              onPress={() => previewInstall(tool, false)}
-            >
-              {tr(tool === "ruff" ? "installRuff" : "installBasedpyright")}
-            </Button>
-          )}
+          <Button
+            key={(update ? "update-" : "install-") + tool}
+            tooltip={tr(
+              update
+                ? "updateTool"
+                : tool === "ruff"
+                  ? "installRuff"
+                  : "installBasedpyright",
+              { tool },
+            )}
+            size="sm"
+            variant={update ? "ghost" : "solid"}
+            tone="accent"
+            disabled={busy}
+            onPress={() => previewInstall(tool, update)}
+          >
+            {tr(update ? "update" : "install")}
+          </Button>
           <IconButton
             icon="refresh"
             label={tr(tool === "ruff" ? "detectRuff" : "detectServer")}
@@ -566,35 +633,71 @@ function ToolCard({
           />
         </Row>
       </Row>
-      <Collapsible
-        title={tr("pathOverride")}
-        open={read(open) || !!issue}
-        onChange={(value) => set(open, value)}
-      >
-        <Stack gap="sm">
+      <Row justify="between" align="center" gap="sm">
+        <Text size="sm" weight="medium">
+          {tr("pathOverride")}
+        </Text>
+        <IconButton
+          key={"path-" + tool}
+          icon={read(open) || issue ? "collapse" : "expand"}
+          label={tr(
+            read(open) || issue ? "collapseProgramPath" : "expandProgramPath",
+            { tool },
+          )}
+          variant="ghost"
+          size="sm"
+          onPress={() => togglePath(!(read(open) || !!issue))}
+        />
+      </Row>
+      {(read(open) || !!issue) && (
+        <Box paddingX="md" gap="xs">
           <Field
             label={tr(field)}
-            description={tr("autoDetect")}
             error={issue ? tr("settingsPath") : undefined}
           >
-            <Input
-              label={tr(field)}
-              labelHidden
-              value={read(draft)[field]}
-              placeholder={tr("autoDetect")}
-              disabled={read(saving)}
-              invalid={!!issue}
-              onChange={(value) => change(field, value)}
-            />
+            <Row gap="sm" align="center">
+              <Box grow minWidth={0}>
+                <Input
+                  label={tr(field)}
+                  labelHidden
+                  value={current || suggested}
+                  placeholder={tr("autoDetect")}
+                  disabled={read(saving) || detecting}
+                  invalid={!!issue}
+                  onChange={(value) => {
+                    set(suggestedPaths, {
+                      ...read(suggestedPaths),
+                      [tool]: "",
+                    });
+                    change(field, value);
+                  }}
+                />
+              </Box>
+              <Button
+                key={"choose-" + tool}
+                size="sm"
+                variant="outline"
+                disabled={read(saving) || !!read(pickingPath)}
+                onPress={choose}
+              >
+                {tr("chooseProgram")}
+              </Button>
+            </Row>
           </Field>
           <Text muted size="xs">
-            {tr("detectedPath", { path: info?.path || tr("notDetected") })}
+            {detecting
+              ? tr("detectingProgram")
+              : read(pathMessages)[tool] ||
+                (!installed
+                  ? tr("programNotInstalled")
+                  : current
+                    ? tr("customProgram")
+                    : suggested
+                      ? tr("detectedPath", { path: suggested })
+                      : tr("autoDetect"))}
           </Text>
-          <Text muted size="sm">
-            {tr(tool === "ruff" ? "ruffDescription" : "serverDifference")}
-          </Text>
-        </Stack>
-      </Collapsible>
+        </Box>
+      )}
     </Stack>
   );
 }
@@ -708,17 +811,31 @@ function InstallationStatus() {
     </Stack>
   );
 }
-export default function Panel() {
+function SectionTitle({ label }: { label: MessageKey }) {
+  return (
+    <Text muted size="sm" weight="semibold">
+      {tr(label)}
+    </Text>
+  );
+}
+
+function StatusDot({
+  tone,
+  square = false,
+}: {
+  tone: "danger" | "warning" | "neutral" | "success" | "accent";
+  square?: boolean;
+}) {
+  return (
+    <Text tone={tone} size="xs">
+      {square ? "■" : "●"}
+    </Text>
+  );
+}
+
+function ProblemsSection() {
   const value = read(summary),
-    visible = read(limit),
-    d = read(draft),
-    errors = read(validation),
-    busy = read(saving),
-    service = read(server),
-    inventory = read(tools);
-  const dirty = isDirty(),
-    hasErrors = Object.values(errors).some(Boolean),
-    shown = value.items.slice(0, visible);
+    filters = read(severityFilters);
   const counts = value.items.reduce(
     (counts, problem) => {
       counts[problem.severity === 1 ? 0 : problem.severity === 2 ? 1 : 2]++;
@@ -726,12 +843,239 @@ export default function Panel() {
     },
     [0, 0, 0],
   );
-  const tone = (severity: number): Tone =>
-    severity === 1 ? "danger" : severity === 2 ? "warning" : "accent";
+  const filtered = value.items.filter(
+    (problem) =>
+      filters[problem.severity === 1 ? 0 : problem.severity === 2 ? 1 : 2],
+  );
+  const pageEnd = Math.min(
+    read(limit),
+    Math.max(
+      problemPageSize,
+      Math.ceil(filtered.length / problemPageSize) * problemPageSize,
+    ),
+  );
+  const pageStart = pageEnd - problemPageSize;
+  const shown = filtered.slice(pageStart, pageEnd);
+  const files = new Map<string, Problem[]>();
+  for (const problem of shown) {
+    const items = files.get(problem.uri);
+    if (items) items.push(problem);
+    else files.set(problem.uri, [problem]);
+  }
+  const tones = ["danger", "warning", "neutral"] as const;
+  const countLabels = ["errorsCount", "warningsCount", "infoCount"] as const;
+  return (
+    <Stack gap="sm">
+      <Row gap="sm" align="center" wrap>
+        <SectionTitle label="diagnostics" />
+        <Row gap="xs" align="center" wrap>
+          {counts.map((count, index) => (
+            <Box
+              key={"severity-pill-" + index}
+              direction="row"
+              align="center"
+              gap="xs"
+              paddingX="sm"
+              height={20}
+              radius="full"
+              border={filters[index] ? "accent" : true}
+              background={filters[index] ? "accent" : "none"}
+            >
+              <StatusDot tone={tones[index]} square />
+              <Text size="xs" tone={filters[index] ? "accent" : "neutral"}>
+                <Link onPress={() => {
+                  set(
+                    severityFilters,
+                    read(severityFilters).map((active, i) =>
+                      i === index ? !active : active,
+                    ),
+                  );
+                  set(limit, problemPageSize);
+                }}>
+                  {tr(countLabels[index], { count })}
+                </Link>
+              </Text>
+            </Box>
+          ))}
+        </Row>
+        <Box grow />
+        <IconButton
+          icon={read(problemsOpen) ? "collapse" : "expand"}
+          label={tr(
+            read(problemsOpen) ? "collapseProblems" : "expandProblems",
+          )}
+          variant="ghost"
+          size="sm"
+          onPress={() => set(problemsOpen, !read(problemsOpen))}
+        />
+      </Row>
+      {read(problemsOpen) && (
+        <Box paddingX="md" gap="sm" minWidth={0}>
+          {read(refreshing) && <Spinner label={tr("refreshingProblems")} />}
+          {!filtered.length ? (
+            <EmptyState
+              title={tr(value.items.length ? "noMatchingProblems" : "allClear")}
+              description={tr(
+                value.items.length ? "problemFiltersHelp" : "panelOpen",
+              )}
+              icon={value.items.length ? "filter" : "check"}
+            >
+              {!value.items.length && (
+                <Text muted size="xs">
+                  {tr("noProblems")}
+                </Text>
+              )}
+            </EmptyState>
+          ) : (
+            [...files].map(([uri, problems], index) => {
+              const expanded = read(expandedFiles)[uri] ?? index === 0;
+              return (
+                <Box key={uri} border radius="lg" gap="none" minWidth={0}>
+                  <Box
+                    background="muted"
+                    minWidth={0}
+                    direction="row"
+                    align="center"
+                    gap="xs"
+                    paddingX="md"
+                    paddingY="xs"
+                  >
+                    <Box grow minWidth={0}>
+                      <Text truncate size="xs">
+                        <Code>{problems[0].relativePath}</Code>
+                      </Text>
+                    </Box>
+                    <Box shrink={false} maxWidth="48%">
+                      <Text muted size="xs">
+                        {tr("fileProblemsCount", { count: problems.length }) +
+                          " · " +
+                          [
+                            ...new Set(
+                              problems.map((problem) => problem.source),
+                            ),
+                          ].join(", ")}
+                      </Text>
+                    </Box>
+                    <IconButton
+                      key={"problem-file-" + uri}
+                      variant="ghost"
+                      size="xs"
+                      icon={expanded ? "collapse" : "expand"}
+                      label={tr(
+                        expanded ? "collapseProblemFile" : "expandProblemFile",
+                        { file: problems[0].relativePath },
+                      )}
+                      onPress={() =>
+                        set(expandedFiles, {
+                          ...read(expandedFiles),
+                          [uri]: !expanded,
+                        })
+                      }
+                    />
+                  </Box>
+                  {expanded && (
+                    <List label={problems[0].relativePath}>
+                      {problems.map((problem, i) => {
+                        const severity =
+                          problem.severity === 1
+                            ? 0
+                            : problem.severity === 2
+                              ? 1
+                              : 2;
+                        return (
+                          <ListItem
+                            key={"problem-" + uri + ":" + i}
+                            onPress={() => open(problem)}
+                          >
+                            {i > 0 && <Separator />}
+                            <Box
+                              direction="row"
+                              align="start"
+                              gap="sm"
+                              width="100%"
+                              minWidth={0}
+                              paddingX="xs"
+                              paddingY="xs"
+                            >
+                              <Box height={20} justify="center" shrink={false}>
+                                <StatusDot tone={tones[severity]} />
+                              </Box>
+                              <Box grow minWidth={0} gap="none" align="start">
+                                <Text size="sm">{problem.message}</Text>
+                                <Text muted size="xs">
+                                  {tr("problemLine", {
+                                    line: problem.range.start.line + 1,
+                                  })}
+                                </Text>
+                              </Box>
+                            </Box>
+                          </ListItem>
+                        );
+                      })}
+                    </List>
+                  )}
+                </Box>
+              );
+            })
+          )}
+          {(shown.length < filtered.length || value.truncated) &&
+            filtered.length > 0 && (
+              <Text muted size="xs">
+                {tr("problemsShowing", {
+                  from: pageStart + 1,
+                  to: pageStart + shown.length,
+                  total: filtered.length,
+                })}
+              </Text>
+            )}
+          {value.truncated && (
+            <Text muted size="xs">
+              {tr("receivedProblems", {
+                count: value.items.length,
+                total: value.total,
+              })}
+            </Text>
+          )}
+          {(pageStart > 0 || pageEnd < filtered.length) && (
+            <Row gap="sm" justify="between">
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={pageStart === 0}
+                onPress={() => set(limit, pageEnd - problemPageSize)}
+              >
+                {tr("previousProblems")}
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={pageEnd >= filtered.length}
+                onPress={() => set(limit, pageEnd + problemPageSize)}
+              >
+                {tr("nextProblems")}
+              </Button>
+            </Row>
+          )}
+        </Box>
+      )}
+    </Stack>
+  );
+}
+
+export default function Panel() {
+  const d = read(draft),
+    errors = read(validation),
+    busy = read(saving),
+    service = read(server),
+    inventory = read(tools);
+  const dirty = isDirty(),
+    hasErrors = Object.values(errors).some(Boolean);
   return (
     <Stack gap="md">
       <Row justify="between" align="center" gap="sm">
-        <Heading level={2}>{tr("pluginName")}</Heading>
+        <Text size="sm" weight="semibold">
+          {tr("pluginName")}
+        </Text>
         <IconButton
           icon="refresh"
           label={tr("refreshPanel")}
@@ -741,305 +1085,187 @@ export default function Panel() {
           onPress={refresh}
         />
       </Row>
-      <Stack gap="xs">
-        <Select
-          label={tr("interfaceLanguage")}
-          value={d.uiLanguage}
-          options={[
-            { value: "auto", label: tr("followOrca") },
-            { value: "zh-CN", label: tr("languageChinese") },
-            { value: "en", label: tr("languageEnglish") },
-          ]}
-          disabled={busy}
-          onChange={(value) => {
-            if (isUiLanguage(value)) change("uiLanguage", value);
-          }}
-        />
-        <Text muted size="xs">{tr("interfaceLanguageHint")}</Text>
-      </Stack>
-      <Separator />
+      {dirty && (
+        <Callout tone="warning" icon="info" title={tr("unsavedSettings")} />
+      )}
       {read(error) && (
         <Callout tone="danger" title={tr("failed")} icon="error">
           <Text size="sm">{read(error)}</Text>
         </Callout>
       )}
-      <Tabs
-        label={tr("sidebarTabs")}
-        value={read(activeTab) || "settings"}
-        onChange={(value) => set(activeTab, value)}
-      >
-        <Tab value="problems" label={tr("diagnostics")} icon="warning">
-          <Stack gap="md">
-            <Stack gap="sm">
-              <Row justify="between" align="center" gap="sm">
-                <Heading level={3}>{tr("diagnostics")}</Heading>
-                <Badge>{value.total}</Badge>
-              </Row>
-              <Row gap="xs" wrap>
-                <Badge tone="danger">
-                  {tr("errorsCount", { count: counts[0] })}
-                </Badge>
-                <Badge tone="warning">
-                  {tr("warningsCount", { count: counts[1] })}
-                </Badge>
-                <Badge tone="accent">
-                  {tr("infoCount", { count: counts[2] })}
-                </Badge>
-              </Row>
-              {value.truncated && (
-                <Text muted size="sm">
-                  {tr("countsPartial")}
-                </Text>
-              )}
-            </Stack>
-            {read(refreshing) && <Spinner label={tr("refreshingProblems")} />}
-            {!value.items.length ? (
-              <EmptyState
-                title={tr("allClear")}
-                description={tr("panelOpen")}
-                icon="check"
-              >
-                <Text muted size="sm">
-                  {tr("noProblems")}
-                </Text>
-              </EmptyState>
-            ) : (
-              <Stack gap="sm">
-                <Text muted size="sm">
-                  {tr("problemsGuide")}
-                </Text>
-                <List label={tr("diagnostics")}>
-                  {shown.map((problem, index) => (
-                    <ListItem
-                      key={`${problem.uri}:${problem.range.start.line}:${index}`}
-                    >
-                      <Stack gap="xs">
-                        <Row gap="sm" align="center" wrap>
-                          <Badge tone={tone(problem.severity)}>
-                            {tr(
-                              problem.severity === 1
-                                ? "severityError"
-                                : problem.severity === 2
-                                  ? "severityWarning"
-                                  : "severityInfo",
-                            )}
-                          </Badge>
-                          <Text muted size="xs">
-                            {problem.source}
-                          </Text>
-                        </Row>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          icon="file-text"
-                          onPress={() => open(problem)}
-                        >
-                          {problem.relativePath}:{problem.range.start.line + 1}
-                        </Button>
-                        <Text size="sm">{problem.message}</Text>
-                      </Stack>
-                    </ListItem>
-                  ))}
-                </List>
-              </Stack>
-            )}
-            {(value.truncated || shown.length < value.items.length) && (
-              <Text muted size="sm">
-                {tr("problemsShowing", {
-                  count: shown.length,
-                  total: value.total,
-                })}
-              </Text>
-            )}
-            {value.truncated && (
-              <Text muted size="sm">
-                {tr("problemsCapped")}
-              </Text>
-            )}
-            {visible < value.items.length && (
-              <Button
-                size="sm"
-                variant="outline"
-                onPress={() => set(limit, visible + 150)}
-              >
-                {tr("moreResults")}
-              </Button>
-            )}
-          </Stack>
-        </Tab>
-        <Tab value="settings" label={tr("settings")} icon="settings">
-          <Stack gap="md">
-            {read(keybindingWarnings).length > 0 && (
-              <Callout
-                tone="warning"
-                title={tr("keyRecovered", {
-                  actions: read(keybindingWarnings)
-                    .map((id) => tr(id))
-                    .join(", "),
-                })}
+      <ProblemsSection />
+      <Separator />
+      <Row gap="md" align="center" justify="between">
+        <SectionTitle label="interfaceLanguage" />
+        <Box minWidth={128}>
+          <Select
+            label={tr("interfaceLanguage")}
+            labelHidden
+            value={d.uiLanguage}
+            options={[
+              { value: "auto", label: tr("followOrca") },
+              { value: "zh-CN", label: tr("languageChinese") },
+              { value: "en", label: tr("languageEnglish") },
+            ]}
+            disabled={busy}
+            onChange={(value) => {
+              if (isUiLanguage(value)) change("uiLanguage", value);
+            }}
+          />
+        </Box>
+      </Row>
+      <Separator />
+      <Stack gap="sm">
+        <SectionTitle label="services" />
+        <Box paddingX="md" gap="md" minWidth={0}>
+          <InstallationStatus />
+          <ToolCard tool="basedpyright" info={inventory?.languageServer} />
+          <Separator />
+          <ToolCard tool="ruff" info={inventory?.ruff} />
+        </Box>
+      </Stack>
+      <Separator />
+      <Stack gap="sm">
+        <SectionTitle label="editorBehavior" />
+        <Box paddingX="md" gap="xs">
+          <Feature
+            label="semanticHighlighting"
+            description="semanticDescription"
+            checked={d.semanticHighlighting}
+            disabled={busy || !service.semanticHighlighting}
+            reason={
+              !service.semanticHighlighting
+                ? service.ready
+                  ? "noSemantic"
+                  : "capabilityPending"
+                : undefined
+            }
+            onChange={(value) => change("semanticHighlighting", value)}
+          />
+          <Feature
+            label="inlayHints"
+            description="inlayDescription"
+            checked={d.inlayHints}
+            disabled={busy || !service.inlayHints}
+            reason={
+              !service.inlayHints
+                ? service.ready
+                  ? "noInlay"
+                  : "capabilityPending"
+                : undefined
+            }
+            onChange={(value) => change("inlayHints", value)}
+          />
+          <Feature
+            label="diagnosticSwitch"
+            description="diagnosticDescription"
+            checked={d.diagnostics}
+            disabled={busy}
+            onChange={(value) => change("diagnostics", value)}
+          />
+          <Feature
+            label="completionSwitch"
+            description="completionDescription"
+            checked={d.completion}
+            disabled={busy}
+            onChange={(value) => change("completion", value)}
+          />
+        </Box>
+      </Stack>
+      <Separator />
+      <Stack gap="sm">
+        <SectionTitle label="resourceLimits" />
+        <Box paddingX="md" gap="sm">
+          <Row gap="sm" align="center" justify="between">
+            <Text size="sm">{tr("maxRoots")}</Text>
+            <Box width={88} shrink={false}>
+              <Select
+                label={tr("maxRoots")}
+                labelHidden
+                value={d.maxRoots}
+                options={[1, 2, 3].map((value) => ({
+                  value: String(value),
+                  label: String(value),
+                }))}
+                disabled={busy}
+                onChange={(value) => change("maxRoots", value)}
               />
-            )}
-            <InstallationStatus />
-            <Card title={tr("basicServices")}>
-              <Stack gap="md">
-                <ToolCard
-                  title="languageService"
-                  tool="basedpyright"
-                  info={inventory?.languageServer}
-                />
-                <Separator />
-                <ToolCard
-                  title="ruffService"
-                  tool="ruff"
-                  info={inventory?.ruff}
-                />
-              </Stack>
-            </Card>
-            <Card title={tr("featureSwitches")}>
-              <Stack gap="md">
-                <Feature
-                  label="semanticHighlighting"
-                  description="semanticDescription"
-                  checked={d.semanticHighlighting}
-                  disabled={busy || !service.semanticHighlighting}
-                  reason={
-                    !service.semanticHighlighting
-                      ? service.ready
-                        ? "noSemantic"
-                        : "capabilityPending"
-                      : undefined
-                  }
-                  onChange={(value) => change("semanticHighlighting", value)}
-                />
-                <Feature
-                  label="inlayHints"
-                  description="inlayDescription"
-                  checked={d.inlayHints}
-                  disabled={busy || !service.inlayHints}
-                  reason={
-                    !service.inlayHints
-                      ? service.ready
-                        ? "noInlay"
-                        : "capabilityPending"
-                      : undefined
-                  }
-                  onChange={(value) => change("inlayHints", value)}
-                />
-                <Feature
-                  label="diagnosticSwitch"
-                  description="diagnosticDescription"
-                  checked={d.diagnostics}
-                  disabled={busy}
-                  onChange={(value) => change("diagnostics", value)}
-                />
-                <Feature
-                  label="completionSwitch"
-                  description="completionDescription"
-                  checked={d.completion}
-                  disabled={busy}
-                  onChange={(value) => change("completion", value)}
-                />
-                {(!service.semanticHighlighting || !service.inlayHints) && (
-                  <Text muted size="sm">
-                    {tr("serviceSupport")}
-                  </Text>
-                )}
-                {service.codeActions === undefined && (
-                  <Text muted size="sm">
-                    {tr("actionsUnknown")}
-                  </Text>
-                )}
-              </Stack>
-            </Card>
-            <Card title={tr("memory")}>
-              <Stack gap="sm">
-                <Select
-                  label={tr("maxRoots")}
-                  value={d.maxRoots}
-                  options={[1, 2, 3].map((value) => ({
-                    value: String(value),
-                    label: String(value),
-                  }))}
-                  disabled={busy}
-                  onChange={(value) => change("maxRoots", value)}
-                />
-                {errors.maxRoots && (
-                  <Text size="sm" tone="danger">
-                    {tr("settingsNumber")}
-                  </Text>
-                )}
-                <Field
-                  label={tr("idleMinutes")}
-                  error={errors.idleMinutes ? tr("settingsNumber") : undefined}
-                >
-                  <Input
-                    label={tr("idleMinutes")}
-                    labelHidden
-                    value={d.idleMinutes}
-                    disabled={busy}
-                    invalid={!!errors.idleMinutes}
-                    maxLength={2}
-                    onChange={(value) => change("idleMinutes", value)}
-                  />
-                </Field>
-                <Text muted size="sm">
-                  {tr("lowMemory")}
-                </Text>
-              </Stack>
-            </Card>
-            <Card>
-              <ShortcutSettings />
-            </Card>
-            {hasErrors && (
-              <Callout tone="danger" title={tr("settingsInvalid")} icon="error">
-                <Text size="sm">{tr("settingsInvalidHint")}</Text>
-              </Callout>
-            )}
-            <Stack gap="sm">
-              <Toolbar label={tr("settingsActions")} gap="sm">
-                <Button
-                  tone="accent"
-                  icon="check"
-                  size="sm"
-                  disabled={
-                    busy ||
-                    Object.keys(
-                      keybindingErrors(d.keybindings, browserPlatform()),
-                    ).length > 0
-                  }
-                  onPress={() => save()}
-                >
-                  {tr("saveSettings")}
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={busy}
-                  onPress={() => save(true)}
-                >
-                  {tr("resetSettings")}
-                </Button>
-              </Toolbar>
-              {read(saved) ? (
-                <Text size="sm" tone="success">
-                  {tr("settingsSaved")}
-                </Text>
-              ) : (
-                <Text
-                  size="sm"
-                  muted={!dirty}
-                  tone={dirty ? "warning" : "neutral"}
-                >
-                  {tr(dirty ? "unsavedSettings" : "settingsUpToDate")}
-                </Text>
-              )}
-            </Stack>
-            <Text muted size="xs">
-              {tr("installExplicit")}
+            </Box>
+          </Row>
+          {errors.maxRoots && (
+            <Text size="xs" tone="danger">
+              {tr("settingsNumber")}
             </Text>
-          </Stack>
-        </Tab>
-      </Tabs>
+          )}
+          <Row gap="sm" align="center" justify="between">
+            <Text size="sm">{tr("idleMinutes")}</Text>
+            <Box width={88} shrink={false}>
+              <Input
+                label={tr("idleMinutes")}
+                labelHidden
+                value={d.idleMinutes}
+                disabled={busy}
+                invalid={!!errors.idleMinutes}
+                maxLength={2}
+                onChange={(value) => change("idleMinutes", value)}
+              />
+            </Box>
+          </Row>
+          {errors.idleMinutes && (
+            <Text size="xs" tone="danger">
+              {tr("settingsNumber")}
+            </Text>
+          )}
+        </Box>
+      </Stack>
+      <Separator />
+      <Stack gap="sm">
+        <SectionTitle label="shortcuts" />
+        <Box paddingX="md" minWidth={0}>
+          <ShortcutSettings />
+        </Box>
+      </Stack>
+      {hasErrors && (
+        <Callout tone="danger" title={tr("settingsInvalid")} icon="error">
+          <Text size="sm">{tr("settingsInvalidHint")}</Text>
+        </Callout>
+      )}
+      <Separator />
+      <Toolbar label={tr("settingsActions")} gap="sm">
+        <Box direction="row" align="center" gap="sm" grow minWidth={0}>
+          <StatusDot tone={dirty ? "warning" : "success"} />
+          <Text size="xs" muted>
+            {tr(
+              read(saved)
+                ? "settingsSaved"
+                : dirty
+                  ? "unsavedSettings"
+                  : "settingsUpToDate",
+            )}
+          </Text>
+        </Box>
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={busy}
+          onPress={() => save(true)}
+        >
+          {tr("resetSettings")}
+        </Button>
+        <Button
+          tone="accent"
+          icon="check"
+          size="sm"
+          disabled={
+            busy ||
+            Object.keys(keybindingErrors(d.keybindings, browserPlatform()))
+              .length > 0
+          }
+          onPress={() => save()}
+        >
+          {tr("saveSettings")}
+        </Button>
+      </Toolbar>
     </Stack>
   );
 }

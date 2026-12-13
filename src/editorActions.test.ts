@@ -198,55 +198,47 @@ test("worker routes only to latest focused editor, ignores panels and background
   }
 });
 
-test("sidebar has only Problems and Settings, with shortcuts collapsed and no editor action buttons", async () => {
+test("sidebar is a single page with six visible keycaps and no editor action toolbar", async () => {
   for (const locale of ["en", "zh-CN"]) {
     const view = await mount(panel, {
       locale,
       host: mockHost({ requests: { "python.request": () => ({}) } }),
     });
-    assert.equal(view.findAll({ type: "Tab" }).length, 2);
-    assert.ok(
-      !view.find({ type: "Toolbar", label: t(locale, "editorActions") }),
-    );
-    assert.ok(
-      !view.find({
-        type: "Input",
-        label: t(locale, "shortcutBinding", {
-          action: t(locale, "definition"),
+    try {
+      assert.equal(view.findAll({ type: "Tab" }).length, 0);
+      assert.equal(view.findAll({ type: "Card" }).length, 0);
+      assert.equal(view.findAll({ type: "Switch" }).length, 4);
+      assert.ok(
+        !view.find({ type: "Toolbar", label: t(locale, "editorActions") }),
+      );
+      assert.ok(view.find({ text: t(locale, "recordNeedsEditor") }));
+      const ids = editorActionItems
+        .filter((item) => item.id !== "diagnostics")
+        .map((item) => item.id);
+      for (const id of ids)
+        assert.equal(view.find({ testId: "record-" + id })?.disabled, true);
+      await view.post("python.editorActionsState", {
+        active: true,
+        unavailable: {},
+      });
+      for (const id of ids)
+        assert.equal(view.find({ testId: "record-" + id })?.disabled, false);
+      await view.press({
+        label: t(locale, "editShortcut", { action: t(locale, "definition") }),
+      });
+      assert.ok(
+        view.find({
+          type: "Input",
+          label: t(locale, "shortcutBinding", {
+            action: t(locale, "definition"),
+          }),
         }),
-      }),
-    );
-    await view.toggle({ label: t(locale, "shortcuts") });
-    assert.ok(view.find({ text: t(locale, "recordNeedsEditor") }));
-    assert.ok(
-      view.find({
-        type: "Input",
-        label: t(locale, "shortcutBinding", {
-          action: t(locale, "definition"),
-        }),
-      }),
-    );
-    assert.equal(
-      view.findAll({ type: "Button", text: t(locale, "record") }).length,
-      6,
-    );
-    assert.ok(
-      view
-        .findAll({ type: "Button", text: t(locale, "record") })
-        .every((button) => button.disabled),
-    );
-    await view.post("python.editorActionsState", {
-      active: true,
-      unavailable: {},
-    });
-    assert.ok(
-      view
-        .findAll({ type: "Button", text: t(locale, "record") })
-        .every((button) => !button.disabled),
-    );
-    assert.deepEqual(view.errors, []);
-    assert.deepEqual(view.warnings, []);
-    view.unmount();
+      );
+      assert.deepEqual(view.errors, []);
+      assert.deepEqual(view.warnings, []);
+    } finally {
+      await view.unmount();
+    }
   }
 });
 

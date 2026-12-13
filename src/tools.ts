@@ -198,6 +198,34 @@ export class ToolManager {
   findServer(locale?: string) {
     return findPyright({ env: this.env, locale });
   }
+  async pythonVersion(
+    root?: string,
+    signal?: AbortSignal,
+  ): Promise<string | null> {
+    const local = root
+      ? path.join(
+          root,
+          ".venv",
+          process.platform === "win32" ? "Scripts" : "bin",
+          process.platform === "win32" ? "python.exe" : "python",
+        )
+      : "";
+    const executable =
+      (local && isFile(local) ? local : undefined) ||
+      this.executable("python3") ||
+      this.executable("python");
+    if (!executable || /[\\/]Microsoft[\\/]WindowsApps[\\/]/i.test(executable))
+      return null;
+    const result = await this.run(
+      { executable, args: ["--version"] },
+      { env: this.env, signal, timeoutMs: 3000 },
+    );
+    return result.code === 0
+      ? /\bPython \d+\.\d+(?:\.\d+)?\b/.exec(
+          result.stdout || result.stderr,
+        )?.[0] || null
+      : null;
+  }
   findFormatter(locale?: string) {
     return findRuff({ env: this.env, locale });
   }

@@ -47,9 +47,19 @@ export function icon(name: string) {
   return svg;
 }
 export function status(message: string, error = false) {
-  el("status").textContent = message;
-  el("status").title = message;
+  // The bar only speaks up for errors; routine states stay quiet.
+  const node = document.getElementById("status-message") || el("status");
+  node.textContent = error ? message : "";
+  el("status").title = error ? message : "";
   el("status").classList.toggle("error", error);
+}
+export function cursorStatus(line: number, column: number) {
+  el("status-position").textContent = tr("cursor", { line, column });
+}
+export function runtimeStatus(pythonVersion: string | null) {
+  el("status-environment").textContent =
+    (pythonVersion || "Python") + " · UTF-8";
+  el("status-environment").title = pythonVersion || tr("pythonVersionUnknown");
 }
 export function run(fn: () => unknown) {
   void Promise.resolve()

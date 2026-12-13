@@ -24,7 +24,7 @@
       {
         "id": "python-editor",
         "title": "Python Editor",
-        "icon": "blocks",
+        "icon": "code",
         "entry": "src/panel.tsx",
         "ui": "components"
       }
