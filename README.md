@@ -7,8 +7,8 @@ A local Python editor with basedpyright/Pyright navigation, hover, completion, c
 ## Requirements and installation
 
 - Desktop Orca 1.4.285 or later, with plugins enabled.
-- A local workspace and a local language server. **basedpyright is required for semantic highlighting and inlay hints**; standard Pyright provides the core features. In the Python Editor sidebar, choose **Settings → Install basedpyright**. Review the exact command, then choose **Confirm and install**. Nothing is downloaded on startup or detection.
-- The language service card shows the installed name, version, executable path and status. **Update basedpyright** previews an upgrade command; **Detect again** refreshes tool versions and server capabilities. Manual installation (`uv tool install basedpyright`), `PATH` and `BASEDPYRIGHT_LANGSERVER` / `PYRIGHT_LANGSERVER` remain supported. Manual path overrides are in the initially collapsed **Path override** inside each service and take priority after Save.
+- A local workspace and a local language server. **basedpyright is required for semantic highlighting and inlay hints**; standard Pyright provides the core features. In the Python Editor sidebar, open **Services** and choose **Install basedpyright**. Review the exact command, then choose **Confirm and install**. Nothing is downloaded on startup or detection.
+- The service row shows the installed name, version and status. **Update** previews an upgrade command; **Detect again** refreshes tool versions and server capabilities. Manual installation (`uv tool install basedpyright`), `PATH` and `BASEDPYRIGHT_LANGSERVER` / `PYRIGHT_LANGSERVER` remain supported. Executable overrides live in each service's collapsible **Program path** and take priority after Save.
 
 The installer prefers `uv tool install basedpyright` / `uv tool install ruff`. Without uv it uses `python -m pip install --user <tool>` when pip is available; basedpyright can additionally fall back to `npm install --global basedpyright`. Updates use uv's or pip's `--upgrade`, or npm's global install. Every command is shown before a second confirmation, including upgrades. Only the two named packages are accepted; callers cannot supply commands or extra arguments. A failed command is reported rather than silently trying a different installer.
 
@@ -95,6 +95,18 @@ A small-project Windows probe measured about 125 MiB for one Pyright process tre
 The plugin declares `workspace:read`, `workspace:write` and `storage:own`. Storage keeps its panel settings. The workspace capabilities read workspace information and open navigation targets. Adding storage requires Orca's renewed approval; no other capability or Orca Settings contribution is added.
 
 This is a **trusted worker** plugin: its Node worker runs with your local user account's access. It reads Python source to identify a document when the host does not provide its path, launches locally installed Pyright/Ruff, and writes rename transactions directly through Node filesystem APIs. Host capabilities do not sandbox Node filesystem access; the rename implementation itself enforces the selected workspace boundary. Normal typing, completion and formatting use Orca's document session.
+
+## Screenshots
+
+| Sidebar, 380 px | Sidebar, 580 px |
+| --- | --- |
+| ![Sidebar at 380 px](docs/screenshots/sidebar-380.png) | ![Sidebar at 580 px](docs/screenshots/sidebar-580.png) |
+
+![Problems with diagnostics from the language server](docs/screenshots/sidebar-problems.png)
+
+![Right-click actions with their current shortcuts](docs/screenshots/context-menu.png)
+
+![Recording a shortcut in the editor](docs/screenshots/shortcut-recording.png)
 
 ## Limitations
 

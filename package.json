@@ -2,13 +2,18 @@
   "name": "orca-python-editor",
   "version": "0.1.0",
   "description": "Offline Python editor for Orca with Pyright navigation",
-  "main": "index.js",
+  "private": true,
   "scripts": {
     "build": "node scripts/build.mjs",
     "test": "orca plugin test . --json",
     "typecheck": "tsc -p ."
   },
-  "keywords": [],
+  "keywords": [
+    "orca-plugin",
+    "python",
+    "editor",
+    "pyright"
+  ],
   "author": "wwzz0314",
   "license": "MIT",
   "type": "module",

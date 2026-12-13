@@ -2,7 +2,8 @@ reports/
 .orca/
 node_modules/
 *.log
-.orca-editor-template/
 scripts/
 **/*.test.ts
 tsconfig.json
+package-lock.json
+.orca-editor-template/
